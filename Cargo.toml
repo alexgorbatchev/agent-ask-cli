@@ -13,7 +13,7 @@ path = "src/main.rs"
 agent-parser = { git = "https://github.com/alexgorbatchev/agent-parser.git", rev = "f5510c8c2881fe35055d80ee99b1ce4124b02670" }
 clap = "4.6"
 clap_complete = "4.6"
-cli-command-kit = { git = "https://github.com/alexgorbatchev/cli-command-kit-rust.git", rev = "9e154384e3fc19f930befe6b682656e8f93233cd" }
+cli-command-kit = { git = "https://github.com/alexgorbatchev/cli-command-kit-rust.git", rev = "e0c4b362ee18003dca18530b37f2dbcb5fc0069b" }
 jsonschema = { version = "0.63", default-features = false, features = ["arbitrary-precision"] }
 process-wrap = { version = "10", default-features = false, features = ["tokio1", "job-object", "process-group"] }
 serde = { version = "1", features = ["derive"] }

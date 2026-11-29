@@ -200,6 +200,7 @@ fn run_command() -> Command {
 
 fn help_options() -> HelpOptions {
     HelpOptions {
+        disable_completion: true,
         skill: Some(
             cli_command_kit::SkillSource::new(TARGET_REPO, "main")
                 .expect("the fixed repository and its branch are valid"),
@@ -287,7 +288,21 @@ pub fn run(
     if matches.get_flag("version") {
         return write_text(stdout, &format!("{VERSION}\n")).map_err(Into::into);
     }
-    if cli_command_kit::write_skill(&root, &matches, &help, &mut stdout).map_err(Error::from)? {
+    let installing = matches
+        .subcommand_matches("skill")
+        .is_some_and(|skill| skill.subcommand_name() == Some("install"));
+    if cli_command_kit::write_skill(&root, &matches, &help, &mut stdout).map_err(|error| {
+        if !installing {
+            Error::from(error)
+        } else if error.kind() == std::io::ErrorKind::AlreadyExists {
+            Error::new("skill_install_failed", "skill destination already exists")
+        } else {
+            Error::new(
+                "skill_install_failed",
+                "Cannot install the configured skill",
+            )
+        }
+    })? {
         return stdout.flush().map_err(Error::from).map_err(Into::into);
     }
     match matches.subcommand() {

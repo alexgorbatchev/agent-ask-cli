@@ -4,11 +4,15 @@ description: Use agent-ask to submit requests through installed Claude Code, Cod
 author: alexgorbatchev
 metadata:
   created_on: 2026-10-23 11:18
-  last_modified: 2026-11-25 05:05
+  last_modified: 2026-11-29 09:54
   status: current
 ---
 
 Run one fresh request using the selected installed harness and its existing authentication. Native tool calls and internal retries may occur. The process runs with native permissions and may modify files through authorized tools. Choose a working directory appropriate to the task.
+
+## Install the skill
+
+Run `agent-ask skill install <dir>` to fetch the configured skill and its companion files using Git. It creates missing parent directories, rejects an existing `<dir>/agent-ask`, and prints `installed: <path>` on success. Run `agent-ask help skill install` for argument help.
 
 ## `agent-ask`
 
