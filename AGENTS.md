@@ -26,5 +26,6 @@ From this checkout with the Rust toolchain installed, run `cargo install --locke
 - Production disposable files use an owned OS temporary directory and are removed on completion. Agent development artifacts may use `.tmp/`.
 - Keep `skills/agent-ask/SKILL.md` synchronized in the same change as every public command, option, default, environment variable, output or side-effect change. The top-level `skill` command prints the fixed Skills CLI install instructions and URL; it never embeds or reads the skill at runtime.
 - Use clap and `cli-command-kit`. Agent help begins with the operational skill alert. Raw `--version` output contains only the Cargo package version and a newline.
-- Keep tests offline and hermetic. Behavioral changes include meaningful tests. Maintain at least 90% line coverage and run `just check` before committing.
+- Keep tests offline and hermetic. For executable behavior changes, add or update meaningful behavioral tests and apply the coverage scope and metrics in the `programming` skill.
+- Select checks by affected inputs under the `programming` skill. Run the aggregate `just check` when its full scope applies or an existing protected gate requires it.
 - Preserve unrelated workspace changes. Ask before registering a workspace submodule. Inspect destination hosts and staged changes for private domains before committing or pushing.
