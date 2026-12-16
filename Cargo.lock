@@ -47,7 +47,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54dae3d1d7b8956f3506c4e999a74e77f932a59153ccf38ab8cf96db74bb9dc0"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -279,8 +278,8 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "cli-command-kit"
-version = "0.3.0"
-source = "git+https://github.com/alexgorbatchev/cli-command-kit-rust.git?rev=e0c4b362ee18003dca18530b37f2dbcb5fc0069b#e0c4b362ee18003dca18530b37f2dbcb5fc0069b"
+version = "0.4.0"
+source = "git+https://github.com/alexgorbatchev/cli-command-kit-rust.git?rev=8f4941c04d0b34f94c000dad61c11c307380ea93#8f4941c04d0b34f94c000dad61c11c307380ea93"
 dependencies = [
  "clap",
  "clap_complete",
@@ -1488,7 +1487,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys",
