@@ -10,12 +10,12 @@ name = "agent-ask"
 path = "src/main.rs"
 
 [dependencies]
-agent-parser = { git = "https://github.com/alexgorbatchev/agent-parser.git", rev = "f5510c8c2881fe35055d80ee99b1ce4124b02670" }
+agent-parser = { git = "https://github.com/alexgorbatchev/agent-parser.git", rev = "06c363170e25762865a3194728f1b9dfcf269e83" }
 clap = "4.6"
 clap_complete = "4.6"
-cli-command-kit = { git = "https://github.com/alexgorbatchev/cli-command-kit-rust.git", rev = "8f4941c04d0b34f94c000dad61c11c307380ea93" }
-jsonschema = { version = "0.63", default-features = false, features = ["arbitrary-precision"] }
-process-wrap = { version = "10", default-features = false, features = ["tokio1", "job-object", "process-group"] }
+cli-command-kit = { git = "https://github.com/alexgorbatchev/cli-command-kit-rust.git", rev = "775644e5995526d56377c695bb55904b4fafdc0b" }
+jsonschema = { version = "0.67", default-features = false, features = ["arbitrary-precision"] }
+process-wrap = { version = "11", default-features = false, features = ["tokio1", "job-object", "process-group"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 tempfile = "3"
