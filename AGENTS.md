@@ -1,6 +1,6 @@
 # agent-ask-cli
 
-Rust wrapper for one fresh request through an installed Claude Code, Codex, or Antigravity (`agy`) harness. The executable and skill are both named `agent-ask`.
+Thin Rust CLI wrapper over `agent-harness` for running fresh requests (`request run`) and persisted sessions (`session run`) through an installed Claude Code, Codex, or Antigravity (`agy`) harness. The executable and skill are both named `agent-ask`.
 
 ## Source installation
 
@@ -17,13 +17,8 @@ From this checkout with the Rust toolchain installed, run `cargo install --locke
 ## Contract
 
 - Maintain `docs/cli-contract.md` as the CLI contract. Literal values use unqualified flags, paths use `-file` or `-dir`, and stdin uses `-stdin`. All output selection flags have the `--output-` prefix.
-- Request output is machine oriented in every environment: buffered JSON by default, answer-only `--output-plain`, or NDJSON `--output-stream`. Keep stderr separate and return stable error codes.
-- Both schemas are optional. Validate input before launching a harness and output before publishing success. Never guess that JSON-looking text is structured output without an output schema.
-- Use `agent-parser` live parsing rather than adding harness protocol parsers here. Preserve native metadata and usage; never synthesize deltas or sum overlapping usage snapshots.
-- Validate supplied Claude settings against the bundled native schema: print mode can silently ignore invalid settings. Keep schema provenance and licensing with the asset. Codex override paths use native dotted names without TOML key quoting; nested arbitrary keys belong inside encoded TOML values.
-- Invoke native harness executables directly. Reuse their authentication, configuration and permission systems. Clean mode suppresses customizations while retaining native authentication and administrator policy. Never copy credentials into temporary homes.
-- One fresh request may include native tool calls and internal retries. Drain output and wait for process exit before selecting the final native result. Own cancellation and terminate the complete process tree.
-- Production disposable files use an owned OS temporary directory and are removed on completion. Agent development artifacts may use `.tmp/`.
+- Keep `agent-ask-cli` thin: this crate owns CLI flags, reading files and stdin, output formats, and exit codes. All harness-specific discovery, native options, settings schema validation, session/resume wiring, process supervision, and failure classification belong in `agent-harness` (and live stream decoding in `agent-parser`). Do not add harness-specific branches here.
+- Request and session output is machine oriented in every environment: buffered JSON by default, answer-only `--output-plain`, NDJSON `--output-stream`, or `--output-stream-native` (which includes untouched native records skipping error redaction). Keep stderr separate and return stable error codes with surviving session/cost/usage metadata when known.
 - Keep `skills/agent-ask/SKILL.md` synchronized in the same change as every public command, option, default, environment variable, output or side-effect change. The top-level `skill` command prints the fixed Skills CLI install instructions and URL; it never embeds or reads the skill at runtime.
 - Use clap and `cli-command-kit`. Agent help begins with the operational skill alert. Raw `--version` output contains only the Cargo package version and a newline.
 - Keep tests offline and hermetic. For executable behavior changes, add or update meaningful behavioral tests and apply the coverage scope and metrics in the `programming` skill.

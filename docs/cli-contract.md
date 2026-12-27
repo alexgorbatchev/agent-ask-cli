@@ -1,21 +1,23 @@
 ---
 created_on: 2026-10-23 11:12
-last_modified: 2026-11-25 05:05
+last_modified: 2026-12-27 09:31
 status: current
 ---
 
 # agent-ask contract
 
-This CLI serves agents that submit one fresh request to an already installed,
-authenticated Claude Code, Codex, or Antigravity (`agy`) harness. Tools, internal model requests, and
-native retries are allowed until that request finishes. There is no conversation
-resume, API-key management, harness installation, or Engine-specific behavior.
+This CLI serves agents and automation that submit requests or persisted session
+turns to an already installed, authenticated Claude Code, Codex, or Antigravity
+(`agy`) harness. Tools, internal model requests, and native retries are allowed
+until the turn finishes. There is no API-key management, harness installation,
+or domain-specific behavior.
 
 ## Commands
 
-`agent-ask request run --harness claude|codex|agy [options]` executes a request (`antigravity` is accepted as an alias for `agy` and normalized to `agy` in output).
-`agent-ask skill` prints the operational skill installation reference.
-`--help`, `--version`, and framework completion commands expose CLI metadata.
+- `agent-ask request run --harness claude|codex|agy [options]` executes one fresh, unsaved request (`antigravity` is accepted as an alias for `agy` and normalized to `agy` in output).
+- `agent-ask session run --harness claude|codex|agy [options]` starts a persisted session or continues an existing one with `--session-id <ID>`.
+- `agent-ask skill` prints the operational skill installation reference; `agent-ask skill install <dir>` installs the skill.
+- `--help`, `--version`, and `completion` commands expose CLI metadata.
 
 ## Content sources
 
@@ -59,7 +61,9 @@ envelope and never interpreted as command-line arguments or shell commands.
 | `--model NAME` | native selection | Override the model. |
 | `--effort LEVEL` | native selection | Override effort using a supported native value. |
 | `--thinking auto\|on\|off` | `auto` | Leave native behavior unchanged, or explicitly request supported thinking behavior. Unsupported requests fail instead of being ignored. |
-| `--timeout DURATION` | `5m` | Native execution deadline; must be positive. Cancellation terminates the owned process tree and joins workers. |
+| `--max-budget-usd USD` | absent | Positive per-call USD spending cap. Supported on Claude (`--max-budget-usd`); fails with `unsupported_option` on Codex and Antigravity. |
+| `--session-id ID` (`session run` only) | absent | Resume an existing native session ID. Must be non-empty and must not start with `-`. Omitted starts a new persisted session. |
+| `--timeout DURATION` | `5m` | Native execution deadline; must be positive. On timeout, Unix targets interrupt the harness first (`SIGINT`) with a bounded grace period to capture final cost/usage before terminating the owned process tree. |
 | `--working-dir PATH` | caller's current directory | Working directory for harness tools. Wrapper input/config paths still resolve against the caller's directory. |
 | `--harness-executable-file PATH` | selected executable on PATH | Override the harness executable without invoking a shell. |
 
@@ -71,25 +75,29 @@ mode, which bypasses OAuth/keychain login. Native authentication stores are
 never read or copied by the wrapper, or exposed in its diagnostics.
 Supplied native configuration errors are surfaced; options are not silently dropped.
 
-Claude uses native print/stream-json mode, partial messages, no session
-persistence, and no permission prompt handler: native actions that require an
-interactive approval are denied. Clean mode uses `--safe-mode` and an empty
+Claude uses native print/stream-json mode, partial messages, and
+`--permission-prompts none`: native actions that require an interactive approval
+are denied unless permitted by configuration. `request run` passes
+`--no-session-persistence`; `session run` omits it and passes `--resume <ID>`
+when `--session-id` is set. Clean mode uses `--safe-mode` and an empty
 `--setting-sources`. Explicit settings are checked against the bundled native
 settings schema before launch, with unknown root keys rejected. Merged explicit
 settings are passed by private temporary file rather than as settings JSON in
-the process arguments. That schema is
-an offline snapshot; newly introduced native settings may require a schema update.
+the process arguments. That schema is an offline snapshot; newly introduced
+native settings may require a schema update.
 
-Codex uses `exec --json --ephemeral --skip-git-repo-check` and its normal native
-configuration validation, including tolerance for UI-state fields in its home.
-Native TOML overlays are encoded as native `-c` overrides; paths inside those
-values follow native override semantics relative to `--working-dir`. Clean mode
-ignores user config and user/project rules, suppresses instruction and skill
-discovery, disables discovered plugins/hooks/memories, and marks the request
-directory untrusted so project config does not load. Clean-mode suppression
-controls take precedence over customization switches in an overlay; explicit
-model and effort flags take precedence over corresponding overlay values.
-Native administrative requirements remain effective.
+Codex uses `exec --json --skip-git-repo-check` (`--ephemeral` for `request run`,
+omitted for `session run`, and `exec resume --json --skip-git-repo-check ... <ID> -`
+when `--session-id` is set) and its normal native configuration validation,
+including tolerance for UI-state fields in its home. Native TOML overlays are
+encoded as native `-c` overrides; paths inside those values follow native
+override semantics relative to `--working-dir`. Clean mode ignores user config
+and user/project rules, suppresses instruction and skill discovery, disables
+discovered plugins/hooks/memories, and marks the request directory untrusted so
+project config does not load. Clean-mode suppression controls take precedence
+over customization switches in an overlay; explicit model and effort flags take
+precedence over corresponding overlay values. Native administrative requirements
+remain effective.
 
 Codex effort values are `none|minimal|low|medium|high|xhigh`. Thinking `off`
 selects effort `none`; thinking `on` selects `medium` if effort is omitted.
@@ -100,18 +108,19 @@ and Claude 4.5 identifiers supported by this adapter. Unspecified models,
 aliases, and later families reject `off`. Antigravity (`agy`) uses
 `--input-format stream-json --output-format stream-json --disable-slash-commands`,
 delivering the prompt as one NDJSON `user` message on stdin so arbitrary
-prompts stay out of process arguments. `--harness-home-dir` overrides `HOME`
-so `agy` resolves `.gemini/` inside the alternate home. Clean mode pins
-`--mode default` and `disableSlashCommands: true` while retaining native
-authentication; global `~/.gemini/config` hooks/MCP/rules are not stripped
-because `agy` CLI 1.5.x has no flag to suppress them without relocating `HOME`.
-Explicit Antigravity JSON settings are validated offline against the bundled
-native settings schema (with unknown root keys rejected) and staged in a
-private temporary file passed via `--settings`. Output schemas are staged in
-a private temporary file passed via `--json-schema`. Antigravity effort values
-are `low|medium|high|xhigh|max`; thinking `on` selects `medium` if effort is
-omitted, and thinking `off` is rejected (`unsupported_option`). Models and
-native versions may reject options their server does not support.
+prompts stay out of process arguments; `session run --session-id <ID>` adds
+`--resume <ID>`. `--harness-home-dir` overrides `HOME` so `agy` resolves
+`.gemini/` inside the alternate home. Clean mode pins `--mode default` and
+`disableSlashCommands: true` while retaining native authentication; global
+`~/.gemini/config` hooks/MCP/rules are not stripped because `agy` CLI 1.5.x has
+no flag to suppress them without relocating `HOME`. Explicit Antigravity JSON
+settings are validated offline against the bundled native settings schema (with
+unknown root keys rejected) and staged in a private temporary file passed via
+`--settings`. Output schemas are staged in a private temporary file passed via
+`--json-schema`. Antigravity effort values are `low|medium|high|xhigh|max`;
+thinking `on` selects `medium` if effort is omitted, and thinking `off` is
+rejected (`unsupported_option`). Models and native versions may reject options
+their server does not support.
 
 ## Output
 
@@ -120,6 +129,7 @@ native versions may reject options their server does not support.
 | `--output-json` | Default agent response with metadata | One JSON result envelope after successful completion and validation. |
 | `--output-plain` | Answer-only output requested by the caller | Final text unchanged, or the validated JSON value without the result envelope. No progress or metadata is printed. |
 | `--output-stream` | Observe a running request and its tools | NDJSON events, ending with exactly one validated result or terminal error. |
+| `--output-stream-native` | Observe a run and retain untouched raw transcripts | Same sequenced NDJSON stream as `--output-stream`, plus a `native` record containing each untouched harness JSON record before its normalized `event` records. `native` records skip error redaction. |
 
 These modes are mutually exclusive. Omitting all modes selects JSON. There is no
 `--raw`, `--stream`, `--json`, or alternative JSON request-envelope input option.
@@ -128,39 +138,43 @@ These modes are mutually exclusive. Omitting all modes selects JSON. There is no
 The JSON result contains `harness`, `output_kind` (`text` or `json`), and `output`.
 Without an output schema, output is always a string, including JSON-looking text.
 With an output schema, output is the parsed JSON value. Optional `model`,
-`session_id`, and `usage` come only from native reported metadata; unknown values
+`session_id`, `usage`, and `session_cost_usd` (whole-session USD total when
+reported by the harness) come only from native reported metadata; unknown values
 are omitted. Usage is the native run summary, not a sum of overlapping snapshots.
 
 Stream envelopes contain `sequence` (strictly increasing, starting at 1), `type`,
-and `data`. The wrapper emits `started`, `event`, and a terminal `result` or
-`error`. An `event` contains a normalized `agent-parser` event, preserving source
-event kinds such as text deltas and tool activity. The terminal result's data is
-the same JSON result envelope returned in buffered mode. Streamed content is
+and `data`. The wrapper emits `started`, optional `native` (in
+`--output-stream-native`), `event`, and a terminal `result` or `error`. An
+`event` contains a normalized `agent-parser` event, preserving source event
+kinds such as text deltas and tool activity. The terminal result's data is the
+same JSON result envelope returned in buffered mode. Streamed content is
 provisional, and text deltas are emitted only when the harness supplies them.
 Native end-of-turn events are not wrapper success: the subprocess must also exit
 successfully and the final response must pass validation.
 
 For buffered modes, failures leave stdout empty and put a JSON
 `{"error":{"code":"...","message":"..."}}` diagnostic on stderr. In streaming
-mode the terminal error carries that error object on stdout, and stderr is
-reserved for diagnostic information. All failures exit nonzero. Successful JSON
-and NDJSON records end in a newline; plain text is not decorated or rewritten.
-Wrapper diagnostics do not forward panic dumps, credentials, or raw harness
-stderr. Native answers and tool outputs remain data.
+modes the terminal error carries that error object on stdout, and stderr is
+reserved for diagnostic information. When a failure occurs after the harness has
+reported metadata, the error object also includes optional `session_id`,
+`model`, `usage`, and `session_cost_usd`. All failures exit nonzero. Successful
+JSON and NDJSON records end in a newline; plain text is not decorated or
+rewritten. Wrapper diagnostics do not forward panic dumps, credentials, or raw
+harness stderr. Native answers and tool outputs remain data.
 
 For example, a terminal stream error is
-`{"sequence":3,"type":"error","data":{"code":"harness_failed","message":"..."}}`.
+`{"sequence":3,"type":"error","data":{"code":"budget_exhausted","message":"...","session_id":"...","session_cost_usd":1.5}}`.
 Command/flag parsing failures occur before request execution and use stderr.
 An output-write failure can prevent delivery of a terminal record; the wrapper
 then writes the same JSON error to stderr, so the failure is always reported.
-Native
-records exceeding 32 MiB fail instead of growing memory without a bound.
+Native records exceeding 32 MiB fail instead of growing memory without a bound.
 Plain structured output is a JSON value followed by a newline. Answer text is
 left unchanged; home-directory display folding does not rewrite model answers.
 
 Stable error codes: `invalid_request`, `invalid_input`, `invalid_schema`,
-`input_invalid`, `harness_unavailable`, `unsupported_option`, `configuration_failed`,
-`harness_failed`, `output_invalid`, `timed_out`, `cancelled`, and `output_failed`.
+`input_invalid`, `harness_unavailable`, `unsupported_option`,
+`configuration_failed`, `budget_exhausted`, `model_failed`, `harness_failed`,
+`output_invalid`, `timed_out`, `cancelled`, and `output_failed`.
 Initial exit codes are 0 for success and 1 for a reported failure.
 
 ## Examples
@@ -169,27 +183,32 @@ Initial exit codes are 0 for success and 1 for a reported failure.
 agent-ask request run --harness claude \
   --prompt 'Summarize this text' --input 'The meeting covered...' --output-plain
 
+agent-ask session run --harness claude --max-budget-usd 5.0 \
+  --prompt 'Implement the feature and summarize changes' --output-stream-native
+
+agent-ask session run --harness claude --session-id <session-id> \
+  --prompt 'Fix the failing check and report again'
+
 agent-ask request run --harness codex --effort low \
   --prompt 'Remove duplicated artist prefixes; preserve mix names.' \
   --input-format json --input '{"title":"Artist - Song","artist":"Artist"}' \
   --output-schema '{"type":"object","properties":{"title":{"type":"string"},"artist":{"type":"string"}},"required":["title","artist"],"additionalProperties":false}'
-
-printf '%s' 'Text to summarize' | agent-ask request run \
-  --harness claude --prompt 'Summarize this text' --input-stdin --output-stream
 ```
 
 ## Ownership and verification
 
 `agent-parser` owns live harness decoding, including Codex exec JSONL, Claude
-stream deltas, tool activity, errors, and final structured results.
-`agent-ask` owns process execution, lifecycle, configuration, schema validation,
-and result delivery. Engine CLI retains its cleanup prompt and music-specific
-selection/validation. Transcript/process discovery from `agent-watcher` is not
-needed for a subprocess owned directly by this CLI.
+stream deltas, cost/stop reasons, tool activity, errors, and final structured
+results. `agent-harness` owns harness discovery, native invocation flags,
+settings schema validation, local JSON Schema checks, session/resume wiring,
+process-tree lifecycle, graceful timeout interrupts, and failure classification.
+`agent-ask` owns CLI flags, reading files/stdin, output formatting, and exit
+codes with no harness-specific branches.
 
 Unit/integration tests use synthetic streams and local child-process fixtures.
 They do not call paid models or inspect personal credentials. Behavioral tests
 cover every content-source combination, schema rejection before launch,
-configuration precedence, native result extraction, process failure after a
-result, cancellation, output failures, ordering, and terminal event uniqueness.
-Every Go package maintains at least 90% statement coverage.
+configuration precedence, session persistence and resume, budget caps, typed
+failures with surviving metadata, native stream records, cancellation, timeout
+interrupts, output failures, ordering, and terminal event uniqueness. The
+package maintains at least 90% line and function coverage.

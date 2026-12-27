@@ -84,7 +84,9 @@ jobs:
           cp LICENSE README.md package/
           package_files=("$executable" LICENSE README.md)
           mkdir -p package/internal/request/schemas
-          cp src/schemas/LICENSE src/schemas/SOURCE.md package/internal/request/schemas/
+          py=$(command -v python3 || command -v python)
+          harness_dir="$(cargo metadata --format-version 1 --locked | "$py" -c 'import json,os,sys; m=json.load(sys.stdin); print(os.path.dirname(next(p["manifest_path"] for p in m["packages"] if p["name"]=="agent-harness")))')"
+          cp "$harness_dir/src/schemas/LICENSE" "$harness_dir/src/schemas/SOURCE.md" package/internal/request/schemas/
           package_files+=(internal/request/schemas/LICENSE internal/request/schemas/SOURCE.md)
           if [[ "$ASSET_OS" == windows ]]; then
             extension=zip

@@ -1,29 +1,32 @@
-`agent-ask` lets agents submit one fresh request through an installed, authenticated Claude Code, Codex, or Antigravity (`agy`) harness. Pass instructions, optional data, and optional JSON schemas directly on the command line, from files, or through stdin.
+`agent-ask` lets agents and automation run fresh requests or persisted sessions through an installed, authenticated Claude Code, Codex, or Antigravity (`agy`) harness. Pass instructions, optional data, and optional JSON schemas directly on the command line, from files, or through stdin.
 
-CLI tools often need a basic, single-turn LLM call to clean, transform, or summarize data. `agent-ask` lets them reuse an already authenticated harness without obtaining or managing a separate API key.
+CLI tools and workflows often need single-turn or resumable LLM runs with schema validation, spending caps, and structured results without managing separate API keys. `agent-ask` reuses each installed harness's native authentication and permissions through one consistent interface.
 
 # What It Does
 
 - **Reuse existing login:** Use the selected harness's configured authentication and model selection.
+- **Run fresh or resumed sessions:** Keep one-shot calls ephemeral with `request run`, or persist and resume multi-turn sessions with `session run`.
 - **Validate transformations:** Check input before launch and structured output before success.
-- **Choose output:** Return a JSON envelope, the answer alone, or a stream of normalized events.
+- **Track cost and budgets:** Enforce per-call dollar caps where supported (`--max-budget-usd`) and surface whole-session cost (`session_cost_usd`) and typed failures (`budget_exhausted`, `model_failed`) with surviving session metadata.
+- **Choose output:** Return a JSON envelope, the answer alone, a normalized event stream, or a stream that also carries untouched native harness records (`--output-stream-native`).
 - **Control configuration:** Inherit native settings, select a clean baseline, or supply an explicit native overlay and home directory.
 
 # How It Works
 
 - Select `claude`, `codex`, or `agy` (alias `antigravity`) and supply a prompt.
+- Choose `request run` for an unsaved request or `session run` (optionally with `--session-id`) to persist and continue a session.
 - Add text or JSON input, optionally validating it against an input schema.
 - Add an output schema for a structured answer, or receive text.
 - Consume the final answer or watch provisional events while the harness works.
 
 # How it Really Works
 
-- Each call creates a fresh session. The harness can use its tools and make internal model calls or retries; native permissions remain applicable.
+- `request run` disables session persistence where supported; `session run` saves the native session and resumes it when `--session-id` is provided. The harness can use its tools and make internal model calls or retries; native permissions remain applicable.
 - Authentication belongs to the selected harness. Calls consume the account's normal subscription usage or configured API billing.
-- Clean mode suppresses discovered customizations while preserving authentication and administrator policy. Explicit model, effort and native configuration options customize the request.
-- Buffered output reaches stdout only after a successful process exit and output validation. Failures use a stable JSON error on stderr and exit 1. Streaming writes sequenced NDJSON with one terminal result or error.
+- Clean mode suppresses discovered customizations while preserving authentication and administrator policy. Explicit model, effort, budget, and native configuration options customize the run.
+- Buffered output reaches stdout only after a successful process exit and output validation. Failures use a stable JSON error on stderr and exit 1, retaining observed `session_id`, `model`, `usage`, and `session_cost_usd` when known. Streaming writes sequenced NDJSON with one terminal result or error.
 - Schema resolution is local. Native constrained output may accept a smaller JSON Schema subset than local validation.
-- Disposable schemas and merged Claude settings use an owned OS temporary directory and are removed after the request. Cancellation and timeout terminate the harness and its spawned tools.
+- Disposable schemas and merged settings use an owned OS temporary directory and are removed after the run. On timeout, Unix targets interrupt the harness first (`SIGINT`) with a short grace period to capture cost and usage before killing the process tree.
 
 # Installation
 
@@ -48,7 +51,7 @@ For Intel Macs, replace `darwin_arm64` with `darwin_amd64`.
 # Setup
 
 - Install and authenticate the selected harness: [Claude Code](https://code.claude.com/docs/en/quickstart), [Codex](https://learn.chatgpt.com/docs/quickstart), or the Antigravity (`agy`) CLI. Make its executable available on `PATH`, or supply it through `--harness-executable-file`.
-- Use a harness version with the documented native options. The CLI targets Claude Code 2.1.292, Codex 0.163.0, and Antigravity CLI 1.5.x. Older builds may reject unsupported native flags.
+- Use a harness version with the documented native options. Older builds may reject unsupported native flags.
 
 # Quick Start
 
@@ -64,16 +67,19 @@ OK
 ```
 
 ```sh
-agent-ask request run --harness codex --effort low \
-  --prompt 'Remove the artist prefix from the title' \
-  --input-format json --input '{"title":"Artist - Song","artist":"Artist"}' \
-  --output-schema '{"type":"object","properties":{"title":{"type":"string"}},"required":["title"],"additionalProperties":false}'
+agent-ask session run --harness claude --max-budget-usd 2.0 \
+  --prompt 'Summarize the repository layout'
 ```
 
-Sample Output (session and usage values vary):
+Sample Output (session, usage, and cost values vary):
 
 ```json
-{"harness":"codex","output_kind":"json","output":{"title":"Song"},"session_id":"01a16a6a-9bf5-7340-b9b3-4f8c217d5cb0","usage":{"input":20250,"output":28,"cacheRead":0,"cacheWrite":0,"reasoning":0,"total":20278}}
+{"harness":"claude","output_kind":"text","output":"...","model":"claude-opus-5-6","session_id":"01a16a6a-9bf5-7340-b9b3-4f8c217d5cb0","usage":{"input":1240,"output":88,"cacheRead":0,"cacheWrite":0,"reasoning":0,"total":1328},"session_cost_usd":0.018}
+```
+
+```sh
+agent-ask session run --harness claude --session-id 01a16a6a-9bf5-7340-b9b3-4f8c217d5cb0 \
+  --prompt 'Now list the entry points'
 ```
 
 ```sh
@@ -114,12 +120,22 @@ Sample Output (abridged; intermediate events and metadata omitted):
 | `--model` | | native default | Native model name |
 | `--effort` | | native default | Native effort level |
 | `--thinking` | | auto | auto, on, or supported off |
+| `--max-budget-usd` | | absent | Positive per-call USD spending cap (Claude only) |
 | `--timeout` | | 5m | Positive execution timeout |
 | `--working-dir` | | caller directory | Directory for native tools |
 | `--harness-executable-file` | | lookup on PATH | Explicit executable |
 | `--output-json` | | effective default | Validated JSON result envelope |
 | `--output-plain` | | false | Answer only |
 | `--output-stream` | | false | NDJSON events and terminal result or error |
+| `--output-stream-native` | | false | NDJSON stream including untouched native harness records |
+
+`agent-ask session run`
+
+Accepts every flag of `agent-ask request run`, persists the native session, and adds:
+
+| Flag | Short | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--session-id` | | absent | Existing native session ID to resume; omitted starts a new persisted session |
 
 Only one content source may read stdin. Output modes are mutually exclusive. See the [CLI contract](docs/cli-contract.md) and [operational skill](skills/agent-ask/SKILL.md) for complete validation, native option mappings, configuration precedence, output schemas, error codes, and examples.
 

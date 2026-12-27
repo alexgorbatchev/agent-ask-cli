@@ -1,8 +1,9 @@
 use crate::{
-    input::{InputFormat, Source},
+    input::{CliOptions, Source},
     output::{Error, Failure, OutputMode},
-    request::{self, Harness, Options, Thinking},
+    request,
 };
+use agent_harness::{ConfigMode, Harness, HarnessError, InputFormat, SessionMode, Thinking};
 use clap::{
     Arg, ArgAction, ArgGroup, ArgMatches, Command,
     builder::{StyledStr, TypedValueParser},
@@ -126,9 +127,9 @@ fn parse_bool(value: &str) -> Result<bool, &'static str> {
     }
 }
 
-fn run_command() -> Command {
+fn shared_run_command(about: &'static str) -> Command {
     let command = Command::new("run")
-        .about("Submit one request and return its validated answer")
+        .about(about)
         .long_about(RUN_LONG)
         .args_override_self(true)
         .arg(string_flag(
@@ -171,11 +172,18 @@ fn run_command() -> Command {
             "Harness executable file; omitted resolves harness on PATH",
         ))
         .arg(
+            string_flag(
+                "max-budget-usd",
+                "Positive per-call USD budget limit where supported by the harness",
+            )
+            .value_name("usd"),
+        )
+        .arg(
             string_flag("timeout", "Positive request timeout")
                 .value_name("duration")
                 .default_value("5m0s")
                 .value_parser(|value: &str| {
-                    agent_parser::parse_go_duration(value)
+                    agent_harness::parse_go_duration(value)
                         .map(|nanos| Duration::from_nanos(u64::try_from(nanos).unwrap_or_default()))
                         .ok_or("Expected a Go duration such as 30s or 5m")
                 }),
@@ -192,30 +200,53 @@ fn run_command() -> Command {
             "output-stream",
             "Stream sequenced NDJSON events and one terminal result or error",
         ))
-        .group(ArgGroup::new("output-mode").args(["output-json", "output-plain", "output-stream"]));
+        .arg(bool_flag(
+            "output-stream-native",
+            "Stream sequenced NDJSON including untouched native harness records",
+        ))
+        .group(ArgGroup::new("output-mode").args([
+            "output-json",
+            "output-plain",
+            "output-stream",
+            "output-stream-native",
+        ]));
     [PROMPT, INPUT, INPUT_SCHEMA, OUTPUT_SCHEMA]
         .iter()
         .fold(command, |command, source| source.add(command))
 }
 
+fn request_run_command() -> Command {
+    shared_run_command("Submit one fresh request and return its validated answer")
+}
+
+fn session_run_command() -> Command {
+    shared_run_command("Start or continue a persisted session and return its validated answer").arg(
+        string_flag(
+            "session-id",
+            "Existing native session ID to resume; omitted starts a new persisted session",
+        ),
+    )
+}
+
 fn help_options() -> HelpOptions {
+    let run_info = || TechInfo {
+        metadata: [
+            ("stdout".into(), "json|plain|ndjson".into()),
+            ("authentication".into(), "native harness".into()),
+        ]
+        .into(),
+        ..TechInfo::default()
+    };
     HelpOptions {
         disable_completion: true,
         skill: Some(
             cli_command_kit::SkillSource::new(TARGET_REPO, "main")
                 .expect("the fixed repository and its branch are valid"),
         ),
-        catalog: [(
-            "agent-ask request run".into(),
-            TechInfo {
-                metadata: [
-                    ("stdout".into(), "json|plain|ndjson".into()),
-                    ("authentication".into(), "native harness".into()),
-                ]
-                .into(),
-                ..TechInfo::default()
-            },
-        )]
+        catalog: [
+            ("agent-ask request run".into(), run_info()),
+            ("agent-ask session run".into(), run_info()),
+        ]
         .into(),
         ..HelpOptions::default()
     }
@@ -223,7 +254,7 @@ fn help_options() -> HelpOptions {
 
 fn command(mode: Mode, options: &HelpOptions) -> Command {
     let root = Command::new(CLI)
-        .about("Run one request through an installed coding harness")
+        .about("Run requests and sessions through an installed coding harness")
         .version(VERSION)
         .disable_version_flag(true)
         .disable_help_subcommand(true)
@@ -237,9 +268,15 @@ fn command(mode: Mode, options: &HelpOptions) -> Command {
         )
         .subcommand(
             Command::new("request")
-                .about("Submit fresh harness requests")
+                .about("Submit fresh unsaved harness requests")
                 .disable_help_subcommand(true)
-                .subcommand(run_command()),
+                .subcommand(request_run_command()),
+        )
+        .subcommand(
+            Command::new("session")
+                .about("Start or continue persisted harness sessions")
+                .disable_help_subcommand(true)
+                .subcommand(session_run_command()),
         )
         .subcommand(
             Command::new("completion")
@@ -295,9 +332,9 @@ pub fn run(
         if !installing {
             Error::from(error)
         } else if error.kind() == std::io::ErrorKind::AlreadyExists {
-            Error::new("skill_install_failed", "skill destination already exists")
+            Error::cli("skill_install_failed", "skill destination already exists")
         } else {
-            Error::new(
+            Error::cli(
                 "skill_install_failed",
                 "Cannot install the configured skill",
             )
@@ -319,14 +356,23 @@ pub fn run(
             let Some(("run", flags)) = group.subcommand() else {
                 return command_help(&mut root, ["request"], stdout);
             };
-            let output = if flag(flags, "output-stream") {
-                OutputMode::Stream
-            } else if flag(flags, "output-plain") {
-                OutputMode::Plain
-            } else {
-                OutputMode::Json
+            request::run(
+                options(flags, false),
+                stdin,
+                stdout,
+                select_output_mode(flags),
+            )
+        }
+        Some(("session", group)) => {
+            let Some(("run", flags)) = group.subcommand() else {
+                return command_help(&mut root, ["session"], stdout);
             };
-            request::run(options(flags), stdin, stdout, output)
+            request::run(
+                options(flags, true),
+                stdin,
+                stdout,
+                select_output_mode(flags),
+            )
         }
         Some(("completion", group)) => {
             let Some((name, flags)) = group.subcommand() else {
@@ -347,6 +393,18 @@ pub fn run(
                 .map_err(Into::into)
         }
         _ => write_text(stdout, &root.render_help().to_string()).map_err(Into::into),
+    }
+}
+
+fn select_output_mode(flags: &ArgMatches) -> OutputMode {
+    if flag(flags, "output-stream-native") {
+        OutputMode::StreamNative
+    } else if flag(flags, "output-stream") {
+        OutputMode::Stream
+    } else if flag(flags, "output-plain") {
+        OutputMode::Plain
+    } else {
+        OutputMode::Json
     }
 }
 
@@ -384,7 +442,7 @@ fn flag(matches: &ArgMatches, name: &str) -> bool {
     matches.get_one::<bool>(name).copied().unwrap_or_default()
 }
 
-fn options(matches: &ArgMatches) -> Result<Options, Error> {
+fn options(matches: &ArgMatches, persistent_session: bool) -> Result<CliOptions, HarnessError> {
     let string = |name| matches.get_one::<String>(name).map_or("", String::as_str);
     let text = |name| {
         matches
@@ -403,12 +461,12 @@ fn options(matches: &ArgMatches) -> Result<Options, Error> {
         .get_one::<Duration>("timeout")
         .copied()
         .filter(|value| !value.is_zero())
-        .ok_or_else(|| Error::invalid_request("--timeout must be positive"))?;
-    let clean = match string("harness-config-mode") {
-        "clean" => true,
-        "inherit" => false,
+        .ok_or_else(|| HarnessError::invalid_request("--timeout must be positive"))?;
+    let config_mode = match string("harness-config-mode") {
+        "clean" => ConfigMode::Clean,
+        "inherit" => ConfigMode::Inherit,
         _ => {
-            return Err(Error::invalid_request(
+            return Err(HarnessError::invalid_request(
                 "--harness-config-mode must be inherit or clean",
             ));
         }
@@ -417,7 +475,7 @@ fn options(matches: &ArgMatches) -> Result<Options, Error> {
         "text" => InputFormat::Text,
         "json" => InputFormat::Json,
         _ => {
-            return Err(Error::invalid_request(
+            return Err(HarnessError::invalid_request(
                 "--input-format must be text or json",
             ));
         }
@@ -427,19 +485,33 @@ fn options(matches: &ArgMatches) -> Result<Options, Error> {
         "on" => Thinking::On,
         "off" => Thinking::Off,
         _ => {
-            return Err(Error::invalid_request(
+            return Err(HarnessError::invalid_request(
                 "--thinking must be auto, on, or off",
             ));
         }
     };
-    Ok(Options {
+    let max_budget_usd = matches
+        .get_one::<String>("max-budget-usd")
+        .map(|raw| {
+            raw.parse::<f64>().map_err(|_| {
+                HarnessError::invalid_request("--max-budget-usd must be a positive finite number")
+            })
+        })
+        .transpose()?;
+    let session = if persistent_session {
+        let resume_id = matches.get_one::<String>("session-id").cloned();
+        SessionMode::Session { resume_id }
+    } else {
+        SessionMode::Fresh
+    };
+    Ok(CliOptions {
         harness,
         prompt: PROMPT.read(matches),
         input: INPUT.read(matches),
         input_schema: INPUT_SCHEMA.read(matches),
         output_schema: OUTPUT_SCHEMA.read(matches),
         input_format,
-        clean,
+        config_mode,
         config_file: path("harness-config-file"),
         home_dir: path("harness-home-dir"),
         model: text("model"),
@@ -448,6 +520,8 @@ fn options(matches: &ArgMatches) -> Result<Options, Error> {
         work_dir: path("working-dir"),
         executable: path("harness-executable-file"),
         timeout,
+        session,
+        max_budget_usd,
     })
 }
 

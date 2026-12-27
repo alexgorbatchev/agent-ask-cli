@@ -1,30 +1,33 @@
 ---
 name: agent-ask
-description: Use agent-ask to submit requests through installed Claude Code, Codex, or Antigravity (agy) harnesses.
+description: Use agent-ask to submit fresh requests or persisted session turns through installed Claude Code, Codex, or Antigravity (agy) harnesses.
 author: alexgorbatchev
 metadata:
   created_on: 2026-10-23 11:18
-  last_modified: 2026-12-16 05:43
+  last_modified: 2026-12-27 09:31
   status: current
 ---
 
-`agent-ask request run` sends one fresh request to an installed `claude`, `codex` or `agy` harness
-using its existing authentication. The harness runs with its native permissions, may call tools and
-may modify files, so choose a working directory suited to the task. There is no conversation resume,
+`agent-ask` sends prompts to an installed `claude`, `codex`, or `agy` harness using its existing
+authentication. Use `agent-ask request run` for one fresh, unsaved request, or `agent-ask session
+run` to start or continue a persisted session. The harness runs with its native permissions, may
+call tools and may modify files, so choose a working directory suited to the task. There is no
 wrapper configuration file or automatic installation.
 
-## `agent-ask request run`
+## `agent-ask request run` and `agent-ask session run`
 
 ```sh
 agent-ask request run --harness claude --prompt 'Summarize' --input 'some notes' --output-plain
 printf '%s' 'some notes' | agent-ask request run --harness codex --prompt 'Summarize' --input-stdin --output-stream
-agent-ask request run --harness codex --prompt 'Clean the title' --input '{"title":"Artist - Title"}' --input-format json --output-schema '{"type":"object","properties":{"title":{"type":"string"}},"required":["title"],"additionalProperties":false}'
+agent-ask session run --harness claude --max-budget-usd 2.0 --prompt 'Inspect the repository' --output-stream-native
+agent-ask session run --harness claude --session-id <id> --prompt 'Continue from the last step'
 ```
 
 Supply exactly one nonempty prompt source; every other source group is optional with at most one
 source, and only one group may read stdin. Literal flags hold content; `-file` flags hold paths
 (even `-`), resolved against the caller's directory regardless of `--working-dir`.
-`agent-ask request` alone prints help; neither command takes positional arguments.
+`agent-ask request` and `agent-ask session` alone print help; none of these commands take positional
+arguments.
 
 | Flag | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
@@ -48,12 +51,15 @@ source, and only one group may read stdin. Literal flags hold content; `-file` f
 | `--model` | `string` | `""` | Native default when omitted |
 | `--effort` | `string` | `""` | Native default when omitted |
 | `--thinking` | `string` | `auto` | auto, on, off |
-| `--timeout` | `duration` | `5m0s` | Positive duration, e.g. 90s or 5m |
+| `--max-budget-usd` | `string` | `""` | Positive per-call USD budget cap (Claude only; `unsupported_option` elsewhere) |
+| `--session-id` | `string` | `""` | `session run` only: existing native session ID to resume; omitted starts a new persisted session |
+| `--timeout` | `duration` | `5m0s` | Positive duration, e.g. 90s, 5m, or 75m |
 | `--working-dir` | `path` | `""` | Caller directory when omitted |
 | `--harness-executable-file` | `path` | `""` | Resolve harness on PATH when omitted |
 | `--output-json` | `bool` | `false` | Buffered JSON envelope; effective default |
 | `--output-plain` | `bool` | `false` | Answer only |
 | `--output-stream` | `bool` | `false` | NDJSON events and terminal result/error |
+| `--output-stream-native` | `bool` | `false` | NDJSON stream including untouched `native` harness records (unredacted) |
 
 ### Input and schemas
 
@@ -65,7 +71,7 @@ resolution is disabled. The output schema goes to the harness and is checked aga
 process exits; a native harness may reject a schema that validates locally. Without an output schema
 the answer is always a string, even if it looks like JSON.
 
-### Harness configuration
+### Harness configuration and sessions
 
 Precedence: native baseline, then the `--harness-config-file` overlay, then explicit
 model/effort/thinking. Clean mode suppresses discovered personal and project customizations (even if
@@ -74,14 +80,19 @@ tools. The wrapper never reads or copies credential files.
 
 - Codex: overlays become native `-c` overrides, with paths relative to `--working-dir`. Effort
   `none|minimal|low|medium|high|xhigh`; thinking `off` means effort `none`, `on` defaults effort to
-  `medium`; contradictory thinking and effort fail.
+  `medium`; contradictory thinking and effort fail. `request run` passes `--ephemeral`; `session
+  run` omits it and uses `exec resume` when `--session-id` is set. `--max-budget-usd` fails with
+  `unsupported_option`.
 - Claude: settings go through `--settings` and are validated offline against a bundled schema
   (unknown root settings are rejected; new native settings may need a snapshot update). Print mode
-  denies actions that would need interactive approval. Effort `low|medium|high|xhigh|max`; thinking
-  `on` sets `alwaysThinkingEnabled`; `off` requires an explicit Claude 4/4.5 model.
+  denies actions that would need interactive approval unless enabled by config. Effort
+  `low|medium|high|xhigh|max`; thinking `on` sets `alwaysThinkingEnabled`; `off` requires an
+  explicit Claude 4/4.5 model. `request run` passes `--no-session-persistence`; `session run` omits
+  it and passes `--resume` when `--session-id` is set. `--max-budget-usd` passes `--max-budget-usd`.
 - Antigravity: JSON settings are validated against a bundled schema; `--harness-home-dir` sets
   `HOME`; clean mode pins `--mode default` and `disableSlashCommands: true`. Effort
   `low|medium|high|xhigh|max`; thinking `on` defaults effort to `medium`; `off` is rejected.
+  `session run --session-id` passes `--resume`. `--max-budget-usd` fails with `unsupported_option`.
 
 The wrapper reads `PATH`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and the harness's own provider
 environment; `--harness-home-dir` overrides the native home variable. API keys are optional when the
@@ -90,8 +101,8 @@ harness is already signed in with a subscription.
 ### Output and errors
 
 - Buffered JSON (default): `harness`, `output_kind` (`text|json`), `output`, plus native `model`,
-  `session_id` and `usage` when reported. Nothing is written before the process succeeds and output
-  validates.
+  `session_id`, `usage`, and `session_cost_usd` (cumulative session total) when reported. Nothing is
+  written before the process succeeds and output validates.
 - `--output-plain`: the answer unchanged with no added newline; structured JSON gets one trailing
   newline.
 - `--output-stream`: NDJSON `{sequence,type,data}` records, sequence from 1, types `started`,
@@ -99,13 +110,18 @@ harness is already signed in with a subscription.
   `data.data.delta`, complete snapshots in `data.data.content`; partial content is provisional and
   usage snapshots replace one another. Exactly one `result` (the buffered envelope) or `error` ends
   the stream.
+- `--output-stream-native`: same sequenced stream, plus `native` records holding each untouched
+  native harness JSON line (skipping error redaction) for callers saving raw transcripts.
 
 Success exits 0. Failures exit 1 and write `{"error":{"code":"...","message":"..."}}` to stderr (in
-stream mode a terminal `error` record on stdout, falling back to stderr if stdout fails). Codes:
-`invalid_request`, `invalid_input`, `invalid_schema`, `input_invalid`, `harness_unavailable`,
-`unsupported_option`, `configuration_failed`, `harness_failed`, `output_invalid`, `timed_out`,
-`cancelled`, `output_failed`. Timeout or cancellation kills the harness and its tool descendants;
-temporary schema and settings files are always removed.
+streaming modes a terminal `error` record on stdout, falling back to stderr if stdout fails). When
+known before failure, error objects also include `session_id`, `model`, `usage`, and
+`session_cost_usd`. Codes: `invalid_request`, `invalid_input`, `invalid_schema`, `input_invalid`,
+`harness_unavailable`, `unsupported_option`, `configuration_failed`, `budget_exhausted`,
+`model_failed`, `harness_failed`, `output_invalid`, `timed_out`, `cancelled`, `output_failed`.
+Timeout sends `SIGINT` first with a short grace window so the harness can flush final cost/usage
+before terminating the process group; cancellation kills the process group immediately. Temporary
+schema and settings files are always removed.
 
 ## Other commands
 

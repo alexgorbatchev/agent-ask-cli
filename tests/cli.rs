@@ -835,3 +835,184 @@ fn skill_install_help_and_existing_completion_work() {
             .contains("complete ")
     );
 }
+
+#[test]
+fn session_run_budget_cost_typed_failures_and_native_stream() {
+    // Session help screens in human and agent modes
+    for agent in ["0", "1"] {
+        for (args, expected) in [
+            (&["session"][..], "run"),
+            (&["session", "run", "--help"][..], "--session-id"),
+            (&["session", "run", "--help"][..], "--max-budget-usd"),
+            (&["session", "run", "--help"][..], "--output-stream-native"),
+        ] {
+            let output = cli().env("AGENT", agent).args(args).output().unwrap();
+            success(&output);
+            let help = text(&output.stdout);
+            assert!(help.contains(expected), "{help}");
+            assert_eq!(help.starts_with("ALERT:"), agent != "0", "{help}");
+        }
+    }
+
+    // Persistent session start and resume across all three harnesses
+    let claude_cost = r#"{"type":"system","subtype":"init","model":"claude-opus-5-6","session_id":"sess-c"}
+{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}}
+{"type":"result","subtype":"success","result":"done","total_cost_usd":0.042,"usage":{"input_tokens":4,"output_tokens":2}}
+"#;
+    for (harness, records, session_id) in [
+        ("claude", claude_cost, "sess-c"),
+        ("codex", CODEX, "session"),
+        ("agy", AGY, "session"),
+    ] {
+        let fixture = Fixture::native(records, "exit 0");
+        let mut start = cli();
+        start
+            .current_dir(fixture.dir.path())
+            .env("FIXTURE_DIR", fixture.dir.path())
+            .args([
+                "session",
+                "run",
+                "--harness",
+                harness,
+                "--harness-executable-file",
+            ])
+            .arg(&fixture.executable)
+            .args(["--prompt", "start"]);
+        let out = invoke(start, &[]);
+        success(&out);
+        let parsed = json_bytes(&out.stdout);
+        assert_eq!(parsed["session_id"], session_id);
+        if harness == "claude" {
+            assert_eq!(parsed["session_cost_usd"], 0.042);
+            assert!(!fixture.read("args").contains("--no-session-persistence"));
+        } else if harness == "codex" {
+            assert!(!fixture.read("args").contains("--ephemeral"));
+        }
+
+        let mut resume = cli();
+        resume
+            .current_dir(fixture.dir.path())
+            .env("FIXTURE_DIR", fixture.dir.path())
+            .args([
+                "session",
+                "run",
+                "--harness",
+                harness,
+                "--harness-executable-file",
+            ])
+            .arg(&fixture.executable)
+            .args(["--session-id", session_id, "--prompt", "continue"]);
+        let out = invoke(resume, &[]);
+        success(&out);
+        let argv = fixture.read("args");
+        match harness {
+            "claude" | "agy" => {
+                assert!(argv.contains(&format!("--resume\n{session_id}")), "{argv}")
+            }
+            "codex" => {
+                assert!(argv.starts_with("exec\nresume\n--json"), "{argv}");
+                assert!(argv.ends_with(&format!("{session_id}\n-\n")), "{argv}");
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    // Budget cap: works on Claude, unsupported_option on Codex/Agy, invalid_request on bad values
+    let fixture = Fixture::native(claude_cost, "exit 0");
+    success(&fixture.run("claude", &["--prompt", "p", "--max-budget-usd", "2.5"], &[]));
+    assert!(fixture.read("args").contains("--max-budget-usd\n2.5"));
+    for bad in ["0", "-1", "not-a-number"] {
+        error(
+            &fixture.run("claude", &["--prompt", "p", "--max-budget-usd", bad], &[]),
+            "invalid_request",
+        );
+    }
+    for harness in ["codex", "agy"] {
+        error(
+            &fixture.run(harness, &["--prompt", "p", "--max-budget-usd", "1.0"], &[]),
+            "unsupported_option",
+        );
+    }
+    for bad_id in ["", "-dash"] {
+        let mut cmd = cli();
+        cmd.current_dir(fixture.dir.path())
+            .env("FIXTURE_DIR", fixture.dir.path())
+            .args([
+                "session",
+                "run",
+                "--harness",
+                "claude",
+                "--harness-executable-file",
+            ])
+            .arg(&fixture.executable)
+            .args(["--session-id", bad_id, "--prompt", "p"]);
+        error(&invoke(cmd, &[]), "invalid_request");
+    }
+
+    // Typed failures (budget_exhausted, model_failed) carry surviving session_id, usage, and cost
+    let budget_fail = concat!(
+        r#"{"type":"system","subtype":"init","model":"claude-opus-5-6","session_id":"sess-cap"}"#,
+        "\n",
+        r#"{"type":"result","subtype":"error_max_budget_usd","is_error":true,"total_cost_usd":1.5,"usage":{"input_tokens":8,"output_tokens":4},"errors":["secret budget text"]}"#,
+        "\n"
+    );
+    let fixture = Fixture::native(budget_fail, "exit 1");
+    let out = fixture.run("claude", &["--prompt", "p"], &[]);
+    error(&out, "budget_exhausted");
+    let err_obj = &json_bytes(&out.stderr)["error"];
+    assert_eq!(err_obj["session_id"], "sess-cap");
+    assert_eq!(err_obj["model"], "claude-opus-5-6");
+    assert_eq!(err_obj["session_cost_usd"], 1.5);
+    assert_eq!(err_obj["usage"]["total"], 12);
+    assert!(!text(&out.stderr).contains("secret"));
+
+    let model_fail = concat!(
+        r#"{"type":"system","subtype":"init","model":"claude-opus-5-6","session_id":"sess-login"}"#,
+        "\n",
+        r#"{"type":"result","subtype":"success","is_error":true,"result":"secret auth failure","total_cost_usd":0.0,"terminal_reason":"api_error"}"#,
+        "\n"
+    );
+    let fixture = Fixture::native(model_fail, "exit 1");
+    let out = fixture.run("claude", &["--prompt", "p"], &[]);
+    error(&out, "model_failed");
+    assert_eq!(json_bytes(&out.stderr)["error"]["session_id"], "sess-login");
+
+    // --output-stream-native emits untouched native records (unredacted) alongside normalized events
+    let out = fixture.run("claude", &["--prompt", "p", "--output-stream-native"], &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stderr.is_empty());
+    let records: Vec<Value> = text(&out.stdout)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(records[0]["type"], "started");
+    assert_eq!(records.last().unwrap()["type"], "error");
+    assert_eq!(records.last().unwrap()["data"]["code"], "model_failed");
+    assert_eq!(records.last().unwrap()["data"]["session_id"], "sess-login");
+    let native_records: Vec<&Value> = records
+        .iter()
+        .filter(|record| record["type"] == "native")
+        .collect();
+    assert_eq!(native_records.len(), 2);
+    // Untouched native record skips error redaction so transcript readers see the real record
+    assert_eq!(native_records[1]["data"]["result"], "secret auth failure");
+    // Normalized event record remains redacted
+    let event_records: Vec<&Value> = records
+        .iter()
+        .filter(|record| record["type"] == "event")
+        .collect();
+    assert!(!event_records.is_empty());
+    for event in event_records {
+        assert!(!event.to_string().contains("secret auth failure"));
+    }
+
+    // Mutually exclusive with --output-stream
+    error(
+        &fixture.run(
+            "claude",
+            &["--prompt", "p", "--output-stream", "--output-stream-native"],
+            &[],
+        ),
+        "invalid_request",
+    );
+}

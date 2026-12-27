@@ -1,16 +1,7 @@
-use crate::{
-    output::Error,
-    request::{Harness, Options},
+use agent_harness::{
+    ConfigMode, Harness, HarnessError, InputFormat, RunRequest, SchemaInput, SessionMode, Thinking,
 };
-use agent_parser::LiveResult;
-use jsonschema::Validator;
-use serde_json::Value;
-use std::{
-    fs::File,
-    io::{self, BufReader, Read},
-    path::{Path, PathBuf},
-};
-use url::Url;
+use std::{fs::File, io::Read, path::PathBuf, time::Duration};
 
 const MAX_INPUT: usize = 16 << 20;
 
@@ -21,87 +12,32 @@ pub enum Source {
     Stdin(bool),
 }
 
-#[derive(Clone, Copy, Debug)]
-pub enum InputFormat {
-    Text,
-    Json,
+pub struct CliOptions {
+    pub harness: Harness,
+    pub prompt: Option<Source>,
+    pub input: Option<Source>,
+    pub input_schema: Option<Source>,
+    pub output_schema: Option<Source>,
+    pub input_format: InputFormat,
+    pub config_mode: ConfigMode,
+    pub config_file: Option<PathBuf>,
+    pub home_dir: Option<PathBuf>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub thinking: Thinking,
+    pub work_dir: Option<PathBuf>,
+    pub executable: Option<PathBuf>,
+    pub timeout: Duration,
+    pub session: SessionMode,
+    pub max_budget_usd: Option<f64>,
 }
 
-impl InputFormat {
-    fn decode(self, raw: String) -> Result<Value, Error> {
-        match self {
-            Self::Text => Ok(Value::String(raw)),
-            Self::Json => serde_json::from_str(&raw).map_err(|_| {
-                Error::new("input_invalid", "Input must contain exactly one JSON value")
-            }),
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Text => "text",
-            Self::Json => "json",
-        }
-    }
-}
-
-pub struct Prepared {
-    pub prompt: String,
-    output_schema: Option<(String, Validator)>,
-}
-
-impl Prepared {
-    pub fn native_stdin(&self, harness: Harness) -> String {
-        if harness == Harness::Agy {
-            let mut input = serde_json::json!({
-                "event": "user",
-                "message": { "content": self.prompt },
-            })
-            .to_string();
-            input.push('\n');
-            input
-        } else {
-            self.prompt.clone()
-        }
-    }
-
-    pub fn raw_output_schema(&self) -> Option<&str> {
-        self.output_schema.as_ref().map(|(raw, _)| raw.as_str())
-    }
-
-    pub fn answer_output(&self, native: &LiveResult) -> Result<(Value, bool), Error> {
-        let Some((_, schema)) = &self.output_schema else {
-            return if native.has_text {
-                Ok((Value::String(native.text.clone()), false))
-            } else {
-                Err(Error::invalid_output(
-                    "Harness returned no final text answer",
-                ))
-            };
-        };
-        let value = match &native.structured_output {
-            Some(value) => value.clone(),
-            None if !native.has_text => {
-                return Err(Error::invalid_output(
-                    "Harness returned no structured answer",
-                ));
-            }
-            None => serde_json::from_str(&native.text).map_err(|_| {
-                Error::invalid_output("Final answer must contain exactly one JSON value")
-            })?,
-        };
-        if !schema.is_valid(&value) {
-            return Err(Error::invalid_output(
-                "Final answer does not match its JSON Schema",
-            ));
-        }
-        Ok((value, true))
-    }
-}
-
-pub fn prepare(options: &Options, stdin: &mut dyn Read) -> Result<Prepared, Error> {
+pub fn build_request(
+    options: CliOptions,
+    stdin: &mut dyn Read,
+) -> Result<RunRequest, HarnessError> {
     let Some(prompt_source) = &options.prompt else {
-        return Err(Error::invalid_request("Supply one prompt source"));
+        return Err(HarnessError::invalid_request("Supply one prompt source"));
     };
     let mut stdin_count = 0;
     for source in [
@@ -115,68 +51,81 @@ pub fn prepare(options: &Options, stdin: &mut dyn Read) -> Result<Prepared, Erro
     {
         match source {
             Source::File(path) if path.as_os_str().is_empty() => {
-                return Err(Error::invalid_request(
+                return Err(HarnessError::invalid_request(
                     "File source paths must not be empty",
                 ));
             }
             Source::Stdin(false) => {
-                return Err(Error::invalid_request("Stdin source flags must be true"));
+                return Err(HarnessError::invalid_request(
+                    "Stdin source flags must be true",
+                ));
             }
             Source::Stdin(true) => stdin_count += 1,
             _ => (),
         }
     }
     if stdin_count > 1 {
-        return Err(Error::invalid_request(
+        return Err(HarnessError::invalid_request(
             "Only one content source may read stdin",
         ));
     }
     if options.input_schema.is_some() && options.input.is_none() {
-        return Err(Error::invalid_request("An input schema requires input"));
+        return Err(HarnessError::invalid_request(
+            "An input schema requires input",
+        ));
     }
-    let mut prompt = read_source(prompt_source, stdin)?;
-    if prompt.trim().is_empty() {
-        return Err(Error::invalid_request("Prompt must not be empty"));
-    }
-    if let Some(source) = &options.input {
-        let raw = read_source(source, stdin)?;
-        let input = options.input_format.decode(raw)?;
-        if let Some(source) = &options.input_schema {
-            let (raw, schema) = read_schema(source, stdin)?;
-            if !schema.is_valid(&input) {
-                return Err(Error::new(
-                    "input_invalid",
-                    "Input does not match its JSON Schema",
-                ));
-            }
-            prompt.push_str("\n\nInput JSON Schema:\n");
-            prompt.push_str(&raw);
-        }
-        let wrapped = input.to_string();
-        prompt.push_str("\n\nInput data (JSON encoded ");
-        prompt.push_str(options.input_format.label());
-        prompt.push_str(" value):\n");
-        prompt.push_str(&wrapped);
-    }
+    let prompt = read_source(prompt_source, stdin)?;
+    let input = options
+        .input
+        .as_ref()
+        .map(|source| read_source(source, stdin))
+        .transpose()?;
+    let input_schema = options
+        .input_schema
+        .as_ref()
+        .map(|source| read_schema_source(source, stdin))
+        .transpose()?;
     let output_schema = options
         .output_schema
         .as_ref()
-        .map(|source| read_schema(source, stdin))
+        .map(|source| read_schema_source(source, stdin))
         .transpose()?;
-    Ok(Prepared {
-        prompt,
-        output_schema,
+
+    let mut request = RunRequest::new(options.harness, prompt);
+    request.input = input;
+    request.input_format = options.input_format;
+    request.input_schema = input_schema;
+    request.output_schema = output_schema;
+    request.config_mode = options.config_mode;
+    request.config_file = options.config_file;
+    request.home_dir = options.home_dir;
+    request.model = options.model;
+    request.effort = options.effort;
+    request.thinking = options.thinking;
+    request.work_dir = options.work_dir;
+    request.executable = options.executable;
+    request.timeout = options.timeout;
+    request.session = options.session;
+    request.max_budget_usd = options.max_budget_usd;
+    Ok(request)
+}
+
+fn read_schema_source(source: &Source, stdin: &mut dyn Read) -> Result<SchemaInput, HarnessError> {
+    let content = read_source(source, stdin)?;
+    Ok(match source {
+        Source::File(path) => SchemaInput::from_file(content, path),
+        _ => SchemaInput::inline(content),
     })
 }
 
-fn read_source(source: &Source, stdin: &mut dyn Read) -> Result<String, Error> {
+fn read_source(source: &Source, stdin: &mut dyn Read) -> Result<String, HarnessError> {
     let mut bytes = Vec::new();
     let result = match source {
         Source::Literal(value) if value.len() <= MAX_INPUT => return Ok(value.clone()),
         Source::Literal(_) => return Err(invalid_input()),
         Source::Stdin(_) => stdin.take(MAX_INPUT as u64 + 1).read_to_end(&mut bytes),
         Source::File(path) => File::open(path)
-            .map_err(|_| Error::new("invalid_input", "Cannot open the requested input file"))?
+            .map_err(|_| HarnessError::invalid_input("Cannot open the requested input file"))?
             .take(MAX_INPUT as u64 + 1)
             .read_to_end(&mut bytes),
     };
@@ -186,50 +135,6 @@ fn read_source(source: &Source, stdin: &mut dyn Read) -> Result<String, Error> {
     String::from_utf8(bytes).map_err(|_| invalid_input())
 }
 
-const fn invalid_input() -> Error {
-    Error::new(
-        "invalid_input",
-        "Input must be readable UTF-8 and at most 16 MiB",
-    )
-}
-
-fn read_schema(source: &Source, stdin: &mut dyn Read) -> Result<(String, Validator), Error> {
-    let raw = read_source(source, stdin)?;
-    let schema: Value = serde_json::from_str(&raw).map_err(|_| {
-        Error::new(
-            "invalid_schema",
-            "Schema must contain exactly one valid JSON value",
-        )
-    })?;
-    let path = match source {
-        Source::File(path) => path.as_path(),
-        _ => Path::new("agent-ask-inline.schema.json"),
-    };
-    let location = std::path::absolute(path)
-        .and_then(|absolute| {
-            Url::from_file_path(absolute).map_err(|()| io::Error::other("not a file URL"))
-        })
-        .map_err(|_| Error::new("invalid_schema", "Cannot resolve schema location"))?;
-    let validator = jsonschema::options()
-        .with_base_uri(location.as_str())
-        .with_retriever(LocalSchemaFiles)
-        .build(&schema)
-        .map_err(|_| Error::new("invalid_schema", "Invalid JSON Schema or unavailable local reference; network references are disabled"))?;
-    Ok((raw, validator))
-}
-
-struct LocalSchemaFiles;
-
-impl jsonschema::Retrieve for LocalSchemaFiles {
-    fn retrieve(
-        &self,
-        uri: &jsonschema::Uri<String>,
-    ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
-        let url = Url::parse(uri.as_str())?;
-        if url.scheme() != "file" || url.host_str().is_some() {
-            return Err("Schema references must resolve to local files".into());
-        }
-        let path = url.to_file_path().map_err(|()| "Invalid schema file URL")?;
-        Ok(serde_json::from_reader(BufReader::new(File::open(path)?))?)
-    }
+const fn invalid_input() -> HarnessError {
+    HarnessError::invalid_input("Input must be readable UTF-8 and at most 16 MiB")
 }

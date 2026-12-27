@@ -1,4 +1,4 @@
-use agent_parser::{LiveResult, TokenUsage};
+use agent_harness::{Harness, HarnessError, Observer, OutputKind, ParsedEvent, RunOutcome};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::io::{self, Write};
@@ -8,43 +8,44 @@ pub enum OutputMode {
     Json,
     Plain,
     Stream,
+    StreamNative,
+}
+
+impl OutputMode {
+    const fn is_streaming(self) -> bool {
+        matches!(self, Self::Stream | Self::StreamNative)
+    }
 }
 
 #[derive(Debug, Serialize)]
-pub struct Error {
-    pub code: &'static str,
-    pub message: &'static str,
+#[serde(untagged)]
+pub enum Error {
+    Harness(HarnessError),
+    Cli {
+        code: &'static str,
+        message: &'static str,
+    },
 }
 
 impl Error {
-    pub const fn new(code: &'static str, message: &'static str) -> Self {
-        Self { code, message }
+    pub const fn cli(code: &'static str, message: &'static str) -> Self {
+        Self::Cli { code, message }
     }
 
     pub const fn invalid_request(message: &'static str) -> Self {
-        Self::new("invalid_request", message)
+        Self::Harness(HarnessError::invalid_request(message))
     }
+}
 
-    pub const fn configuration(message: &'static str) -> Self {
-        Self::new("configuration_failed", message)
-    }
-
-    pub const fn unsupported(message: &'static str) -> Self {
-        Self::new("unsupported_option", message)
-    }
-
-    pub const fn harness(message: &'static str) -> Self {
-        Self::new("harness_failed", message)
-    }
-
-    pub const fn invalid_output(message: &'static str) -> Self {
-        Self::new("output_invalid", message)
+impl From<HarnessError> for Error {
+    fn from(error: HarnessError) -> Self {
+        Self::Harness(error)
     }
 }
 
 impl From<io::Error> for Error {
     fn from(_: io::Error) -> Self {
-        Self::new("output_failed", "Cannot write output")
+        Self::Harness(HarnessError::output_failed("Cannot write output"))
     }
 }
 
@@ -62,42 +63,33 @@ impl From<Error> for Failure {
     }
 }
 
-#[derive(Serialize)]
-pub struct Answer<'a> {
-    harness: &'a str,
-    output_kind: &'static str,
-    pub output: Value,
-    #[serde(skip_serializing_if = "str::is_empty")]
-    model: &'a str,
-    #[serde(skip_serializing_if = "str::is_empty")]
-    session_id: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    usage: Option<&'a TokenUsage>,
-}
-
-impl<'a> Answer<'a> {
-    pub fn new(harness: &'a str, native: &'a LiveResult, output: Value, structured: bool) -> Self {
-        Self {
-            harness,
-            output_kind: if structured { "json" } else { "text" },
-            output,
-            model: &native.model,
-            session_id: &native.session_id,
-            usage: native.usage.as_ref(),
-        }
+impl From<HarnessError> for Failure {
+    fn from(error: HarnessError) -> Self {
+        Self::from(Error::from(error))
     }
 }
 
 pub fn write_error(out: &mut dyn Write, error: &Error) -> Result<(), Error> {
-    write_json(out, &json!({ "error": error }))
+    write_json(out, &json!({ "error": error })).map_err(Error::from)
 }
 
-pub fn write_json(out: &mut dyn Write, value: &impl Serialize) -> Result<(), Error> {
-    let mut bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
+fn write_json(out: &mut dyn Write, value: &impl Serialize) -> Result<(), HarnessError> {
+    let Ok(mut bytes) = serde_json::to_vec(value) else {
+        return Err(output_failed());
+    };
     bytes.push(b'\n');
-    out.write_all(&bytes)?;
-    out.flush()?;
+    write_all_flushed(out, &bytes)
+}
+
+fn write_all_flushed(out: &mut dyn Write, bytes: &[u8]) -> Result<(), HarnessError> {
+    if out.write_all(bytes).is_err() || out.flush().is_err() {
+        return Err(output_failed());
+    }
     Ok(())
+}
+
+const fn output_failed() -> HarnessError {
+    HarnessError::output_failed("Cannot write output")
 }
 
 pub struct Emitter<'a> {
@@ -123,8 +115,8 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    pub fn send(&mut self, kind: &'static str, data: &impl Serialize) -> Result<(), Error> {
-        if self.mode != OutputMode::Stream {
+    pub fn send(&mut self, kind: &'static str, data: &impl Serialize) -> Result<(), HarnessError> {
+        if !self.mode.is_streaming() {
             return Ok(());
         }
         self.sequence += 1;
@@ -138,33 +130,100 @@ impl<'a> Emitter<'a> {
         )
     }
 
-    pub fn failure(&mut self, error: Error) -> Failure {
-        if self.mode != OutputMode::Stream {
+    pub fn failure(&mut self, error: HarnessError) -> Failure {
+        if !self.mode.is_streaming() {
             return error.into();
         }
         match self.send("error", &error) {
             Ok(()) => Failure {
-                error,
+                error: error.into(),
                 delivered: true,
             },
             Err(write_error) => write_error.into(),
         }
     }
 
-    pub fn answer(&mut self, answer: &Answer<'_>) -> Result<(), Error> {
+    pub fn answer(&mut self, outcome: &RunOutcome) -> Result<(), HarnessError> {
         match self.mode {
-            OutputMode::Stream => self.send("result", answer),
-            OutputMode::Json => write_json(self.out, answer),
+            OutputMode::Stream | OutputMode::StreamNative => self.send("result", outcome),
+            OutputMode::Json => write_json(self.out, outcome),
             OutputMode::Plain => {
-                if answer.output_kind == "text"
-                    && let Some(text) = answer.output.as_str()
+                if outcome.output_kind == OutputKind::Text
+                    && let Some(text) = outcome.output.as_str()
                 {
-                    self.out.write_all(text.as_bytes())?;
-                    self.out.flush()?;
-                    return Ok(());
+                    return write_all_flushed(self.out, text.as_bytes());
                 }
-                write_json(self.out, &answer.output)
+                write_json(self.out, &outcome.output)
             }
         }
+    }
+}
+
+impl Observer for Emitter<'_> {
+    fn on_started(&mut self, harness: Harness) -> Result<(), HarnessError> {
+        self.send("started", &json!({ "harness": harness }))
+    }
+
+    fn wants_native_records(&self) -> bool {
+        self.mode == OutputMode::StreamNative
+    }
+
+    fn on_native_record(&mut self, record: &Value) -> Result<(), HarnessError> {
+        self.send("native", record)
+    }
+
+    fn on_event(&mut self, mut event: ParsedEvent) -> Result<(), HarnessError> {
+        agent_harness::redact_event(&mut event);
+        self.send("event", &event)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_harness::ErrorCode;
+
+    struct FailingWriter;
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other("broken pipe"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::other("broken pipe"))
+        }
+    }
+
+    #[test]
+    fn write_failures_map_to_output_failed() {
+        let mut writer = FailingWriter;
+        let outcome = RunOutcome {
+            harness: Harness::Claude,
+            output_kind: OutputKind::Text,
+            output: json!("ok"),
+            model: None,
+            session_id: None,
+            usage: None,
+            session_cost_usd: None,
+        };
+        for mode in [OutputMode::Json, OutputMode::Plain, OutputMode::Stream] {
+            let mut emitter = Emitter::new(&mut writer, mode);
+            assert_eq!(
+                emitter.answer(&outcome).unwrap_err().code,
+                ErrorCode::OutputFailed
+            );
+        }
+        let mut emitter = Emitter::new(&mut writer, OutputMode::Stream);
+        let failure = emitter.failure(HarnessError::harness("boom"));
+        assert!(!failure.delivered);
+        let err = Error::from(io::Error::other("write failed"));
+        assert!(matches!(
+            err,
+            Error::Harness(HarnessError {
+                code: ErrorCode::OutputFailed,
+                ..
+            })
+        ));
     }
 }
