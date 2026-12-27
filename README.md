@@ -5,7 +5,7 @@ CLI tools and workflows often need single-turn or resumable LLM runs with schema
 # What It Does
 
 - **Reuse existing login:** Use the selected harness's configured authentication and model selection.
-- **Run fresh or resumed sessions:** Keep one-shot calls ephemeral with `request run`, or persist and resume multi-turn sessions with `session run`.
+- **Run fresh, resumed, or live sessions:** Keep one-shot calls ephemeral with `request run`, run single resumed turns with `session run`, or keep one persistent interactive session open over NDJSON stdio with `session serve`.
 - **Validate transformations:** Check input before launch and structured output before success.
 - **Track cost and budgets:** Enforce per-call dollar caps where supported (`--max-budget-usd`) and surface whole-session cost (`session_cost_usd`) and typed failures (`budget_exhausted`, `model_failed`) with surviving session metadata.
 - **Choose output:** Return a JSON envelope, the answer alone, a normalized event stream, or a stream that also carries untouched native harness records (`--output-stream-native`).
@@ -14,7 +14,7 @@ CLI tools and workflows often need single-turn or resumable LLM runs with schema
 # How It Works
 
 - Select `claude`, `codex`, or `agy` (alias `antigravity`) and supply a prompt.
-- Choose `request run` for an unsaved request or `session run` (optionally with `--session-id`) to persist and continue a session.
+- Choose `request run` for an unsaved request, `session run` (optionally with `--session-id`) for a single turn in a persisted session, or `session serve` for a long-lived interactive session over stdin/stdout NDJSON.
 - Add text or JSON input, optionally validating it against an input schema.
 - Add an output schema for a structured answer, or receive text.
 - Consume the final answer or watch provisional events while the harness works.
@@ -136,6 +136,10 @@ Accepts every flag of `agent-ask request run`, persists the native session, and 
 | Flag | Short | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `--session-id` | | absent | Existing native session ID to resume; omitted starts a new persisted session |
+
+`agent-ask session serve`
+
+Runs a long-lived interactive session over NDJSON stdin (`send`, `respond`, `interrupt`, `close`) and sequenced NDJSON stdout (`started`, `state`, `event`, `native`, `request`, `command_result`, `closed`, `error`). Accepts `--harness` (required), `--session-id`, `--harness-config-mode`, `--harness-config-file`, `--harness-home-dir`, `--model`, `--effort`, `--max-budget-usd`, `--working-dir`, `--harness-executable-file`, `--output-stream` (default), and `--output-stream-native`.
 
 Only one content source may read stdin. Output modes are mutually exclusive. See the [CLI contract](docs/cli-contract.md) and [operational skill](skills/agent-ask/SKILL.md) for complete validation, native option mappings, configuration precedence, output schemas, error codes, and examples.
 

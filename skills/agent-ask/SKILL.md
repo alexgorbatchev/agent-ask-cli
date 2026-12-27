@@ -1,16 +1,17 @@
 ---
 name: agent-ask
-description: Use agent-ask to submit fresh requests or persisted session turns through installed Claude Code, Codex, or Antigravity (agy) harnesses.
+description: Use agent-ask to submit fresh requests, run persisted session turns, or serve long-lived interactive sessions through installed Claude Code, Codex, or Antigravity (agy) harnesses.
 author: alexgorbatchev
 metadata:
   created_on: 2026-10-23 11:18
-  last_modified: 2026-12-27 09:31
+  last_modified: 2026-12-27 11:03
   status: current
 ---
 
 `agent-ask` sends prompts to an installed `claude`, `codex`, or `agy` harness using its existing
-authentication. Use `agent-ask request run` for one fresh, unsaved request, or `agent-ask session
-run` to start or continue a persisted session. The harness runs with its native permissions, may
+authentication. Use `agent-ask request run` for one fresh, unsaved request, `agent-ask session run`
+to start or continue a persisted session for one turn, or `agent-ask session serve` to hold one
+long-lived interactive session over NDJSON stdio. The harness runs with its native permissions, may
 call tools and may modify files, so choose a working directory suited to the task. There is no
 wrapper configuration file or automatic installation.
 
@@ -52,7 +53,7 @@ arguments.
 | `--effort` | `string` | `""` | Native default when omitted |
 | `--thinking` | `string` | `auto` | auto, on, off |
 | `--max-budget-usd` | `string` | `""` | Positive per-call USD budget cap (Claude only; `unsupported_option` elsewhere) |
-| `--session-id` | `string` | `""` | `session run` only: existing native session ID to resume; omitted starts a new persisted session |
+| `--session-id` | `string` | `""` | `session run` and `session serve`: existing native session ID to resume; omitted starts a new persisted session |
 | `--timeout` | `duration` | `5m0s` | Positive duration, e.g. 90s, 5m, or 75m |
 | `--working-dir` | `path` | `""` | Caller directory when omitted |
 | `--harness-executable-file` | `path` | `""` | Resolve harness on PATH when omitted |
@@ -122,6 +123,33 @@ known before failure, error objects also include `session_id`, `model`, `usage`,
 Timeout sends `SIGINT` first with a short grace window so the harness can flush final cost/usage
 before terminating the process group; cancellation kills the process group immediately. Temporary
 schema and settings files are always removed.
+
+## `agent-ask session serve`
+
+```sh
+agent-ask session serve --harness claude --model sonnet --output-stream-native
+agent-ask session serve --harness codex --session-id <id>
+```
+
+Starts or resumes a long-lived interactive harness session (Claude `stream-json`, Codex
+`app-server`, or Antigravity ACP) and communicates via NDJSON over stdin and stdout. Accepts
+`--harness` (required), `--session-id`, `--harness-config-mode`, `--harness-config-file`,
+`--harness-home-dir`, `--model`, `--effort`, `--max-budget-usd`, `--working-dir`,
+`--harness-executable-file`, `--output-stream` (effective default), and `--output-stream-native`.
+
+Write one JSON command per line to stdin:
+- `{"type":"send","command_id":"c1","text":"Summarize changes","model":"...","images":[{"data_url":"data:image/png;base64,..."}]}`
+- `{"type":"respond","command_id":"r1","request_id":123,"result":{"decision":"accept"}}`
+- `{"type":"interrupt","command_id":"i1"}`
+- `{"type":"close"}`
+
+Read sequenced NDJSON `{sequence,type,data}` records from stdout: `started` (initial session
+snapshot), optional `native` (raw harness frames in `--output-stream-native`), `event` (normalized
+`text_delta`, `assistant_message`, `turn_started`, `turn_completed`), `request` (incoming approval
+or dialog request), `state` (updated session snapshot), `command_result` (per-command delivery,
+`ok`, or `error`), and terminal `closed` (exit 0) or `error` (exit 1, preserving known `session_id`
+and `model`). Stdin EOF drains in-flight commands and closes cleanly; `SIGINT`/`SIGTERM` closes the
+harness process group and emits `cancelled`.
 
 ## Other commands
 

@@ -2,6 +2,7 @@ use crate::{
     input::{CliOptions, Source},
     output::{Error, Failure, OutputMode},
     request,
+    serve::{self, ServeOptions},
 };
 use agent_harness::{ConfigMode, Harness, HarnessError, InputFormat, SessionMode, Thinking};
 use clap::{
@@ -11,7 +12,7 @@ use clap::{
 use cli_command_kit::{HelpOptions, Mode, TechInfo};
 use std::{
     ffi::OsString,
-    io::{Read, Write},
+    io::{self, Write},
     path::PathBuf,
     time::Duration,
 };
@@ -228,10 +229,84 @@ fn session_run_command() -> Command {
     )
 }
 
+fn session_serve_command() -> Command {
+    Command::new("serve")
+        .about("Run a long-lived interactive harness session over NDJSON stdio")
+        .long_about(
+            "Start or resume a live interactive harness session.\n\
+             Read NDJSON commands on stdin (send, respond, interrupt, close) and write sequenced NDJSON records on stdout.",
+        )
+        .args_override_self(true)
+        .arg(string_flag(
+            "harness",
+            "Installed harness: claude, codex, or agy (alias: antigravity) (required)",
+        ))
+        .arg(string_flag(
+            "session-id",
+            "Existing native session ID to resume; omitted starts a new persisted session",
+        ))
+        .arg(
+            string_flag(
+                "harness-config-mode",
+                "Native configuration baseline: inherit or clean",
+            )
+            .default_value("inherit"),
+        )
+        .arg(path_flag(
+            "harness-config-file",
+            "Native configuration overlay file: Claude JSON, Codex TOML, or Antigravity JSON",
+        ))
+        .arg(path_flag(
+            "harness-home-dir",
+            "Alternate native configuration/state/authentication directory",
+        ))
+        .arg(string_flag(
+            "model",
+            "Native model name; omitted uses harness default",
+        ))
+        .arg(string_flag(
+            "effort",
+            "Native reasoning effort; omitted uses harness default",
+        ))
+        .arg(
+            string_flag(
+                "max-budget-usd",
+                "Positive per-call USD budget limit where supported by the harness",
+            )
+            .value_name("usd"),
+        )
+        .arg(path_flag(
+            "working-dir",
+            "Harness working directory; omitted uses caller directory",
+        ))
+        .arg(path_flag(
+            "harness-executable-file",
+            "Harness executable file; omitted resolves harness on PATH",
+        ))
+        .arg(bool_flag(
+            "output-stream",
+            "Stream sequenced NDJSON session records (default)",
+        ))
+        .arg(bool_flag(
+            "output-stream-native",
+            "Stream sequenced NDJSON including untouched native harness frames",
+        ))
+        .group(ArgGroup::new("output-mode").args(["output-stream", "output-stream-native"]))
+}
+
 fn help_options() -> HelpOptions {
     let run_info = || TechInfo {
         metadata: [
             ("stdout".into(), "json|plain|ndjson".into()),
+            ("authentication".into(), "native harness".into()),
+        ]
+        .into(),
+        ..TechInfo::default()
+    };
+    let serve_info = TechInfo {
+        metadata: [
+            ("stdin".into(), "ndjson".into()),
+            ("stdout".into(), "ndjson".into()),
             ("authentication".into(), "native harness".into()),
         ]
         .into(),
@@ -246,6 +321,7 @@ fn help_options() -> HelpOptions {
         catalog: [
             ("agent-ask request run".into(), run_info()),
             ("agent-ask session run".into(), run_info()),
+            ("agent-ask session serve".into(), serve_info),
         ]
         .into(),
         ..HelpOptions::default()
@@ -274,9 +350,10 @@ fn command(mode: Mode, options: &HelpOptions) -> Command {
         )
         .subcommand(
             Command::new("session")
-                .about("Start or continue persisted harness sessions")
+                .about("Start, continue, or serve persisted harness sessions")
                 .disable_help_subcommand(true)
-                .subcommand(session_run_command()),
+                .subcommand(session_run_command())
+                .subcommand(session_serve_command()),
         )
         .subcommand(
             Command::new("completion")
@@ -305,15 +382,13 @@ fn command(mode: Mode, options: &HelpOptions) -> Command {
 pub fn run(
     args: impl IntoIterator<Item = impl Into<OsString> + Clone>,
     mode: Mode,
-    stdin: &mut dyn Read,
-    mut stdout: &mut dyn Write,
 ) -> Result<(), Failure> {
     let help = help_options();
     let mut root = command(mode, &help);
     let matches = match root.clone().try_get_matches_from(args) {
         Ok(matches) => matches,
         Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp => {
-            return write_text(stdout, &error.to_string()).map_err(Into::into);
+            return write_text(&mut io::stdout().lock(), &error.to_string()).map_err(Into::into);
         }
         Err(_) => {
             return Err(Error::invalid_request(
@@ -323,24 +398,27 @@ pub fn run(
         }
     };
     if matches.get_flag("version") {
-        return write_text(stdout, &format!("{VERSION}\n")).map_err(Into::into);
+        return write_text(&mut io::stdout().lock(), &format!("{VERSION}\n")).map_err(Into::into);
     }
     let installing = matches
         .subcommand_matches("skill")
         .is_some_and(|skill| skill.subcommand_name() == Some("install"));
-    if cli_command_kit::write_skill(&root, &matches, &help, &mut stdout).map_err(|error| {
-        if !installing {
-            Error::from(error)
-        } else if error.kind() == std::io::ErrorKind::AlreadyExists {
-            Error::cli("skill_install_failed", "skill destination already exists")
-        } else {
-            Error::cli(
-                "skill_install_failed",
-                "Cannot install the configured skill",
-            )
+    {
+        let mut stdout = io::stdout().lock();
+        if cli_command_kit::write_skill(&root, &matches, &help, &mut stdout).map_err(|error| {
+            if !installing {
+                Error::from(error)
+            } else if error.kind() == std::io::ErrorKind::AlreadyExists {
+                Error::cli("skill_install_failed", "skill destination already exists")
+            } else {
+                Error::cli(
+                    "skill_install_failed",
+                    "Cannot install the configured skill",
+                )
+            }
+        })? {
+            return stdout.flush().map_err(Error::from).map_err(Into::into);
         }
-    })? {
-        return stdout.flush().map_err(Error::from).map_err(Into::into);
     }
     match matches.subcommand() {
         Some(("help", flags)) => command_help(
@@ -350,33 +428,40 @@ pub fn run(
                 .into_iter()
                 .flatten()
                 .map(String::as_str),
-            stdout,
+            &mut io::stdout().lock(),
         ),
         Some(("request", group)) => {
             let Some(("run", flags)) = group.subcommand() else {
-                return command_help(&mut root, ["request"], stdout);
+                return command_help(&mut root, ["request"], &mut io::stdout().lock());
             };
             request::run(
                 options(flags, false),
-                stdin,
-                stdout,
+                &mut io::stdin().lock(),
+                &mut io::stdout().lock(),
                 select_output_mode(flags),
             )
         }
-        Some(("session", group)) => {
-            let Some(("run", flags)) = group.subcommand() else {
-                return command_help(&mut root, ["session"], stdout);
-            };
-            request::run(
+        Some(("session", group)) => match group.subcommand() {
+            Some(("run", flags)) => request::run(
                 options(flags, true),
-                stdin,
-                stdout,
+                &mut io::stdin().lock(),
+                &mut io::stdout().lock(),
                 select_output_mode(flags),
-            )
-        }
+            ),
+            Some(("serve", flags)) => {
+                let include_native = flag(flags, "output-stream-native");
+                let mode = if include_native {
+                    OutputMode::StreamNative
+                } else {
+                    OutputMode::Stream
+                };
+                serve::run(serve_options(flags, include_native), mode)
+            }
+            _ => command_help(&mut root, ["session"], &mut io::stdout().lock()),
+        },
         Some(("completion", group)) => {
             let Some((name, flags)) = group.subcommand() else {
-                return command_help(&mut root, ["completion"], stdout);
+                return command_help(&mut root, ["completion"], &mut io::stdout().lock());
             };
             let shell = name
                 .parse::<clap_complete::Shell>()
@@ -386,13 +471,15 @@ pub fn run(
             }
             let mut output = Vec::new();
             clap_complete::generate(shell, &mut root, CLI, &mut output);
+            let mut stdout = io::stdout().lock();
             stdout
                 .write_all(&output)
                 .and_then(|()| stdout.flush())
                 .map_err(Error::from)
                 .map_err(Into::into)
         }
-        _ => write_text(stdout, &root.render_help().to_string()).map_err(Into::into),
+        _ => write_text(&mut io::stdout().lock(), &root.render_help().to_string())
+            .map_err(Into::into),
     }
 }
 
@@ -522,6 +609,53 @@ fn options(matches: &ArgMatches, persistent_session: bool) -> Result<CliOptions,
         timeout,
         session,
         max_budget_usd,
+    })
+}
+
+fn serve_options(matches: &ArgMatches, include_native: bool) -> Result<ServeOptions, HarnessError> {
+    let string = |name| matches.get_one::<String>(name).map_or("", String::as_str);
+    let text = |name| {
+        matches
+            .get_one::<String>(name)
+            .filter(|value| !value.is_empty())
+            .cloned()
+    };
+    let path = |name| {
+        matches
+            .get_one::<PathBuf>(name)
+            .filter(|value| !value.as_os_str().is_empty())
+            .cloned()
+    };
+    let harness = Harness::parse(string("harness"))?;
+    let config_mode = match string("harness-config-mode") {
+        "clean" => ConfigMode::Clean,
+        "inherit" => ConfigMode::Inherit,
+        _ => {
+            return Err(HarnessError::invalid_request(
+                "--harness-config-mode must be inherit or clean",
+            ));
+        }
+    };
+    let max_budget_usd = matches
+        .get_one::<String>("max-budget-usd")
+        .map(|raw| {
+            raw.parse::<f64>().map_err(|_| {
+                HarnessError::invalid_request("--max-budget-usd must be a positive finite number")
+            })
+        })
+        .transpose()?;
+    Ok(ServeOptions {
+        harness,
+        config_mode,
+        config_file: path("harness-config-file"),
+        home_dir: path("harness-home-dir"),
+        model: text("model"),
+        effort: text("effort"),
+        max_budget_usd,
+        resume_id: matches.get_one::<String>("session-id").cloned(),
+        work_dir: path("working-dir"),
+        executable: path("harness-executable-file"),
+        include_native,
     })
 }
 

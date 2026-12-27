@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "agent-ask-cli"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "agent-harness",
  "clap",
@@ -13,14 +13,17 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]
 name = "agent-harness"
 version = "0.1.0"
-source = "git+https://github.com/alexgorbatchev/agent-harness.git?rev=4098521b44bc93c81fac985f141460e5f207453b#4098521b44bc93c81fac985f141460e5f207453b"
+source = "git+https://github.com/alexgorbatchev/agent-harness.git?rev=8af0c2ab51a67c67fd235092474d26ff65bba176#8af0c2ab51a67c67fd235092474d26ff65bba176"
 dependencies = [
  "agent-parser",
+ "getrandom",
  "jsonschema",
  "libc",
  "process-wrap",
@@ -28,6 +31,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-util",
  "toml",
  "url",
  "which",
@@ -1678,6 +1682,20 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.11",
+]
+
+[[package]]
+name = "tokio-util"
+version = "0.7.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
+dependencies = [
+ "bytes",
+ "futures-core",
+ "futures-sink",
+ "futures-util",
+ "pin-project-lite",
+ "tokio",
 ]
 
 [[package]]

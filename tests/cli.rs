@@ -1016,3 +1016,505 @@ fn session_run_budget_cost_typed_failures_and_native_stream() {
         "invalid_request",
     );
 }
+
+const LIVE_FIXTURE_PY: &str = r#"#!/usr/bin/env python3
+import json, os, sys
+
+mode = os.environ.get("LIVE_MODE", "normal")
+harness = os.environ["LIVE_HARNESS"]
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+if mode == "fail-init":
+    sys.stderr.write("handshake boom\n")
+    sys.exit(2)
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    if harness == "claude":
+        t = msg.get("type")
+        if t == "control_request":
+            req_id = msg["request_id"]
+            sub = msg["request"]["subtype"]
+            if sub == "initialize":
+                send({"type": "system", "subtype": "init", "session_id": "cl-sess-1", "capabilities": ["interrupt_cancel_queued_v1"]})
+                send({"type": "control_response", "response": {"subtype": "success", "request_id": req_id, "response": {"models": [{"value": "sonnet", "displayName": "Sonnet"}]}}})
+            elif sub == "set_model":
+                send({"type": "control_response", "response": {"subtype": "success", "request_id": req_id, "response": {}}})
+            elif sub == "interrupt":
+                send({"type": "control_response", "response": {"subtype": "success", "request_id": req_id, "response": {}}})
+                send({"type": "system", "subtype": "session_state_changed", "state": "idle"})
+        elif t == "user":
+            uuid = msg["uuid"]
+            send({"type": "command_lifecycle", "command_uuid": uuid, "state": "started"})
+            send({"type": "system", "subtype": "session_state_changed", "state": "running"})
+            text = ""
+            for b in msg["message"]["content"]:
+                if b.get("type") == "text":
+                    text = b.get("text", "")
+            if text == "crash":
+                sys.exit(3)
+            if text == "approve":
+                send({"type": "control_request", "request_id": "perm-1", "request": {"subtype": "can_use_tool", "tool_name": "Bash"}})
+            elif text == "hold":
+                pass
+            else:
+                send({"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": "hello "}}})
+                send({"type": "assistant", "message": {"content": [{"type": "text", "text": "hello " + text}]}})
+                send({"type": "result", "subtype": "success", "is_error": False, "result": "hello " + text, "total_cost_usd": 0.05})
+                send({"type": "system", "subtype": "session_state_changed", "state": "idle"})
+        elif t == "control_response":
+            send({"type": "assistant", "message": {"content": [{"type": "text", "text": "approved"}]}})
+            send({"type": "result", "subtype": "success", "is_error": False, "result": "approved", "total_cost_usd": 0.06})
+            send({"type": "system", "subtype": "session_state_changed", "state": "idle"})
+    elif harness == "codex":
+        m = msg.get("method")
+        if m == "initialize":
+            send({"id": msg["id"], "result": {"userAgent": "codex-fixture"}})
+        elif m == "config/read":
+            send({"id": msg["id"], "result": {"config": {"model": "gpt-5"}}})
+        elif m in ("thread/start", "thread/resume"):
+            tid = msg["params"].get("threadId", "cx-sess-1")
+            send({"id": msg["id"], "result": {"thread": {"id": tid}}})
+        elif m == "turn/start":
+            send({"id": msg["id"], "result": {"turn": {"id": "turn-1"}}})
+            send({"method": "turn/started", "params": {"turn": {"id": "turn-1"}}})
+            txt = msg["params"]["input"][0].get("text", "")
+            if txt == "approve":
+                send({"id": 123456789012345678901234567890, "method": "item/commandExecution/requestApproval", "params": {"command": "ls"}})
+            else:
+                send({"method": "item/agentMessage/delta", "params": {"delta": "cx:" + txt}})
+                send({"method": "item/completed", "params": {"item": {"type": "agentMessage", "text": "cx:" + txt}}})
+                send({"method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "completed"}}})
+        elif m == "turn/interrupt":
+            send({"id": msg["id"], "result": {}})
+            send({"method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "interrupted"}}})
+        elif m is None and "id" in msg:
+            send({"method": "serverRequest/resolved", "params": {"requestId": msg["id"]}})
+            send({"method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "completed"}}})
+    elif harness == "agy":
+        m = msg.get("method")
+        if m == "initialize":
+            send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
+        elif m in ("session/new", "session/load"):
+            sid = msg["params"].get("sessionId", "agy-sess-1")
+            send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": sid, "models": {"currentModelId": "gemini-4-neon"}}})
+        elif m == "session/set_model":
+            send({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
+        elif m == "session/prompt":
+            txt = msg["params"]["prompt"][0].get("text", "")
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "agy-sess-1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "agy:" + txt}}}})
+            send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn"}})
+        elif m == "session/cancel":
+            pass
+"#;
+
+fn write_live_fixture(dir: &Path) -> PathBuf {
+    let path = dir.join("live-fixture.py");
+    fs::write(&path, LIVE_FIXTURE_PY).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+fn read_until(
+    reader: &mut BufReader<std::process::ChildStdout>,
+    pred: impl Fn(&Value) -> bool,
+) -> Vec<Value> {
+    let mut seen = Vec::new();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line).unwrap();
+        assert!(n > 0, "unexpected EOF while waiting; seen={seen:?}");
+        let value: Value = serde_json::from_str(&line).unwrap();
+        let matched = pred(&value);
+        seen.push(value);
+        if matched {
+            return seen;
+        }
+    }
+}
+
+#[test]
+fn session_serve_runs_interactive_claude_codex_and_agy_sessions() {
+    let dir = TempDir::new().unwrap();
+    let script = write_live_fixture(dir.path());
+
+    // 1. Claude: --output-stream-native, send (with image), approval, interrupt, malformed commands, close
+    let mut child = cli()
+        .current_dir(dir.path())
+        .env("LIVE_HARNESS", "claude")
+        .args([
+            "session",
+            "serve",
+            "--harness",
+            "claude",
+            "--harness-config-mode",
+            "clean",
+            "--effort",
+            "high",
+            "--max-budget-usd",
+            "3.0",
+            "--output-stream-native",
+            "--harness-executable-file",
+        ])
+        .arg(&script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    let started = read_until(&mut stdout, |v| v["type"] == "started");
+    assert_eq!(started[0]["sequence"], 1);
+    assert_eq!(started[0]["data"]["harness"], "claude");
+    assert_eq!(started[0]["data"]["native_session_id"], "cl-sess-1");
+
+    // Blank line + malformed JSON + empty send + bad image URL keep session alive
+    writeln!(stdin).unwrap();
+    writeln!(stdin, "not-json").unwrap();
+    let bad_json = read_until(&mut stdout, |v| v["type"] == "command_result");
+    assert!(bad_json.last().unwrap()["data"]["error"].is_string());
+
+    writeln!(stdin, r#"{{"type":"send","command_id":"e1","text":"   "}}"#).unwrap();
+    let empty_send = read_until(&mut stdout, |v| v["type"] == "command_result");
+    assert_eq!(empty_send.last().unwrap()["data"]["command_id"], "e1");
+    assert!(empty_send.last().unwrap()["data"]["error"].is_string());
+
+    writeln!(
+        stdin,
+        r#"{{"type":"send","command_id":"e2","images":[{{"data_url":"http://not-data"}}]}}"#
+    )
+    .unwrap();
+    let bad_img = read_until(&mut stdout, |v| v["type"] == "command_result");
+    assert!(bad_img.last().unwrap()["data"]["error"].is_string());
+
+    writeln!(
+        stdin,
+        r#"{{"type":"send","command_id":"e3","images":[{{"data_url":"data:image/png;base64,"}}]}}"#
+    )
+    .unwrap();
+    let bad_img2 = read_until(&mut stdout, |v| v["type"] == "command_result");
+    assert!(bad_img2.last().unwrap()["data"]["error"].is_string());
+
+    // Valid send with text + base64 image + explicit command_id
+    writeln!(
+        stdin,
+        r#"{{"type":"send","command_id":"c1","text":"world","images":[{{"data_url":"data:image/png;base64,AA=="}}]}}"#
+    )
+    .unwrap();
+    let turn = read_until(&mut stdout, |v| {
+        v["type"] == "event" && v["data"]["type"] == "turn_completed"
+    });
+    assert!(turn.iter().any(|v| v["type"] == "native"));
+    assert!(turn.iter().any(|v| v["type"] == "event"
+        && v["data"]["type"] == "text_delta"
+        && v["data"]["delta"] == "hello "));
+    assert!(turn.iter().any(|v| v["type"] == "event"
+        && v["data"]["type"] == "assistant_message"
+        && v["data"]["text"] == "hello world"));
+
+    // Approval flow: send -> request -> respond
+    writeln!(stdin, r#"{{"type":"send","text":"approve"}}"#).unwrap();
+    let req_events = read_until(&mut stdout, |v| v["type"] == "request");
+    let req = req_events.last().unwrap();
+    assert_eq!(req["data"]["request_id"], "perm-1");
+    assert_eq!(req["data"]["method"], "can_use_tool");
+
+    writeln!(
+        stdin,
+        r#"{{"type":"respond","command_id":"r1","request_id":"perm-1","result":{{"behavior":"allow"}}}}"#
+    )
+    .unwrap();
+    let responded = read_until(&mut stdout, |v| {
+        v["type"] == "command_result" && v["data"]["command_id"] == "r1"
+    });
+    assert_eq!(responded.last().unwrap()["data"]["ok"], true);
+    let _ = read_until(&mut stdout, |v| {
+        v["type"] == "event" && v["data"]["type"] == "turn_completed"
+    });
+
+    // Interrupt flow
+    writeln!(
+        stdin,
+        r#"{{"type":"send","command_id":"h1","text":"hold"}}"#
+    )
+    .unwrap();
+    let _ = read_until(&mut stdout, |v| {
+        v["type"] == "command_result" && v["data"]["command_id"] == "h1"
+    });
+    writeln!(stdin, r#"{{"type":"interrupt","command_id":"i1"}}"#).unwrap();
+    let interrupted = read_until(&mut stdout, |v| {
+        v["type"] == "command_result" && v["data"]["command_id"] == "i1"
+    });
+    assert_eq!(interrupted.last().unwrap()["data"]["ok"], true);
+
+    // Clean close
+    writeln!(stdin, r#"{{"type":"close"}}"#).unwrap();
+    let closed = read_until(&mut stdout, |v| v["type"] == "closed");
+    assert_eq!(closed.last().unwrap()["data"]["status"], "closed");
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert!(status.success());
+
+    // 2. Codex: resume, approval with large integer ID, EOF clean shutdown
+    let mut child = cli()
+        .current_dir(dir.path())
+        .env("LIVE_HARNESS", "codex")
+        .args([
+            "session",
+            "serve",
+            "--harness",
+            "codex",
+            "--session-id",
+            "cx-resumed",
+            "--harness-executable-file",
+        ])
+        .arg(&script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let started = read_until(&mut stdout, |v| v["type"] == "started");
+    assert_eq!(started[0]["data"]["native_session_id"], "cx-resumed");
+    writeln!(
+        stdin,
+        r#"{{"type":"send","command_id":"cx1","text":"approve"}}"#
+    )
+    .unwrap();
+    let req = read_until(&mut stdout, |v| v["type"] == "request");
+    assert_eq!(
+        req.last().unwrap()["data"]["request_id"].to_string(),
+        "123456789012345678901234567890"
+    );
+    writeln!(
+        stdin,
+        r#"{{"type":"respond","command_id":"cxr","request_id":123456789012345678901234567890,"result":{{"decision":"accept"}}}}"#
+    )
+    .unwrap();
+    let _ = read_until(&mut stdout, |v| {
+        v["type"] == "event" && v["data"]["type"] == "turn_completed"
+    });
+    // EOF drains and closes cleanly
+    drop(stdin);
+    let closed = read_until(&mut stdout, |v| v["type"] == "closed");
+    assert_eq!(closed.last().unwrap()["data"]["status"], "closed");
+    assert!(child.wait().unwrap().success());
+
+    // 3. Agy: start with model, send, close
+    let mut child = cli()
+        .current_dir(dir.path())
+        .env("LIVE_HARNESS", "agy")
+        .args([
+            "session",
+            "serve",
+            "--harness",
+            "agy",
+            "--model",
+            "gemini-4-neon",
+            "--output-stream",
+            "--harness-executable-file",
+        ])
+        .arg(&script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let started = read_until(&mut stdout, |v| v["type"] == "started");
+    assert_eq!(started[0]["data"]["harness"], "agy");
+    assert_eq!(started[0]["data"]["native_session_id"], "agy-sess-1");
+    writeln!(
+        stdin,
+        r#"{{"type":"send","command_id":"a1","text":"ping"}}"#
+    )
+    .unwrap();
+    let turn = read_until(&mut stdout, |v| {
+        v["type"] == "event" && v["data"]["type"] == "turn_completed"
+    });
+    assert!(turn.iter().any(|v| v["type"] == "event"
+        && v["data"]["type"] == "text_delta"
+        && v["data"]["delta"] == "agy:ping"));
+    assert!(!turn.iter().any(|v| v["type"] == "native"));
+    writeln!(stdin, r#"{{"type":"close"}}"#).unwrap();
+    let _ = read_until(&mut stdout, |v| v["type"] == "closed");
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn session_serve_validates_options_and_reports_exit_and_cancellation() {
+    let dir = TempDir::new().unwrap();
+    let script = write_live_fixture(dir.path());
+    let missing = dir.path().join("does-not-exist");
+
+    // Pre-launch validation errors emit a sequenced NDJSON error record on stdout and exit 1
+    let cases: &[(&[&str], &str)] = &[
+        (&["--harness", "unknown"], "invalid_request"),
+        (
+            &["--harness", "claude", "--harness-config-mode", "bogus"],
+            "invalid_request",
+        ),
+        (
+            &["--harness", "claude", "--max-budget-usd", "nope"],
+            "invalid_request",
+        ),
+        (
+            &["--harness", "claude", "--max-budget-usd", "0"],
+            "invalid_request",
+        ),
+        (
+            &["--harness", "codex", "--max-budget-usd", "1.0"],
+            "unsupported_option",
+        ),
+        (
+            &["--harness", "claude", "--effort", "none"],
+            "invalid_request",
+        ),
+        (
+            &["--harness", "claude", "--session-id", "-bad"],
+            "invalid_request",
+        ),
+        (
+            &["--harness", "claude", "--session-id", ""],
+            "invalid_request",
+        ),
+    ];
+    for (flags, expected_code) in cases {
+        let mut cmd = cli();
+        cmd.current_dir(dir.path())
+            .args(["session", "serve"])
+            .args(*flags);
+        let out = invoke(cmd, &[]);
+        let records = stream(&out, "error");
+        assert_eq!(
+            records[0]["data"]["code"], *expected_code,
+            "flags={flags:?}"
+        );
+    }
+
+    // Missing working-dir, home-dir, config-file, executable
+    for (flag, expected) in [
+        ("--working-dir", "invalid_request"),
+        ("--harness-home-dir", "invalid_request"),
+        ("--harness-config-file", "invalid_input"),
+        ("--harness-executable-file", "harness_unavailable"),
+    ] {
+        let mut cmd = cli();
+        cmd.current_dir(dir.path())
+            .args(["session", "serve", "--harness", "claude", flag])
+            .arg(&missing);
+        let out = invoke(cmd, &[]);
+        let records = stream(&out, "error");
+        assert_eq!(records[0]["data"]["code"], expected, "flag={flag}");
+    }
+
+    // Invalid config file JSON -> configuration_failed
+    let bad_cfg = dir.path().join("bad.json");
+    fs::write(&bad_cfg, "{bad json").unwrap();
+    let mut cmd = cli();
+    cmd.current_dir(dir.path())
+        .env("LIVE_HARNESS", "claude")
+        .args([
+            "session",
+            "serve",
+            "--harness",
+            "claude",
+            "--harness-config-file",
+        ])
+        .arg(&bad_cfg)
+        .arg("--harness-executable-file")
+        .arg(&script);
+    let records = stream(&invoke(cmd, &[]), "error");
+    assert_eq!(records[0]["data"]["code"], "configuration_failed");
+
+    // Handshake failure -> harness_failed
+    let mut cmd = cli();
+    cmd.current_dir(dir.path())
+        .env("LIVE_HARNESS", "claude")
+        .env("LIVE_MODE", "fail-init")
+        .args([
+            "session",
+            "serve",
+            "--harness",
+            "claude",
+            "--harness-executable-file",
+        ])
+        .arg(&script);
+    let records = stream(&invoke(cmd, &[]), "error");
+    assert_eq!(records[0]["data"]["code"], "harness_failed");
+
+    // Unexpected mid-session harness crash -> harness_failed with surviving session_id
+    let mut child = cli()
+        .current_dir(dir.path())
+        .env("LIVE_HARNESS", "claude")
+        .args([
+            "session",
+            "serve",
+            "--harness",
+            "claude",
+            "--harness-executable-file",
+        ])
+        .arg(&script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let _ = read_until(&mut stdout, |v| v["type"] == "started");
+    writeln!(
+        stdin,
+        r#"{{"type":"send","command_id":"k1","text":"crash"}}"#
+    )
+    .unwrap();
+    let crashed = read_until(&mut stdout, |v| v["type"] == "error");
+    assert_eq!(crashed.last().unwrap()["data"]["code"], "harness_failed");
+    assert_eq!(crashed.last().unwrap()["data"]["session_id"], "cl-sess-1");
+    drop(stdin);
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+
+    // SIGTERM cancellation -> cancelled with surviving session_id
+    let mut child = cli()
+        .current_dir(dir.path())
+        .env("LIVE_HARNESS", "claude")
+        .args([
+            "session",
+            "serve",
+            "--harness",
+            "claude",
+            "--harness-executable-file",
+        ])
+        .arg(&script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let _ = read_until(&mut stdout, |v| v["type"] == "started");
+    assert!(
+        Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let cancelled = read_until(&mut stdout, |v| v["type"] == "error");
+    assert_eq!(cancelled.last().unwrap()["data"]["code"], "cancelled");
+    assert_eq!(cancelled.last().unwrap()["data"]["session_id"], "cl-sess-1");
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+}

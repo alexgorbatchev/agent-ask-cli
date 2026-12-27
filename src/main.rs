@@ -2,16 +2,12 @@ mod cli;
 mod input;
 mod output;
 mod request;
+mod serve;
 
 use std::{io, process::ExitCode};
 
 fn main() -> ExitCode {
-    let result = cli::run(
-        std::env::args_os(),
-        cli_command_kit::Mode::from_env(),
-        &mut io::stdin().lock(),
-        &mut io::stdout().lock(),
-    );
+    let result = cli::run(std::env::args_os(), cli_command_kit::Mode::from_env());
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(failure) => {

@@ -1,6 +1,6 @@
 [package]
 name = "agent-ask-cli"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2024"
 license = "MIT"
 description = "Run requests and sessions through an installed coding harness"
@@ -10,12 +10,14 @@ name = "agent-ask"
 path = "src/main.rs"
 
 [dependencies]
-agent-harness = { git = "https://github.com/alexgorbatchev/agent-harness.git", rev = "4098521b44bc93c81fac985f141460e5f207453b" }
+agent-harness = { git = "https://github.com/alexgorbatchev/agent-harness.git", rev = "8af0c2ab51a67c67fd235092474d26ff65bba176" }
 clap = "4.6"
 clap_complete = "4.6"
 cli-command-kit = { git = "https://github.com/alexgorbatchev/cli-command-kit-rust.git", rev = "775644e5995526d56377c695bb55904b4fafdc0b" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
+tokio = { version = "1", features = ["io-std", "io-util", "rt", "signal", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
 
 [dev-dependencies]
 tempfile = "3"

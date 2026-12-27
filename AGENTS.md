@@ -1,6 +1,6 @@
 # agent-ask-cli
 
-Thin Rust CLI wrapper over `agent-harness` for running fresh requests (`request run`) and persisted sessions (`session run`) through an installed Claude Code, Codex, or Antigravity (`agy`) harness. The executable and skill are both named `agent-ask`.
+Thin Rust CLI wrapper over `agent-harness` for running fresh requests (`request run`), single persisted session turns (`session run`), and long-lived interactive sessions (`session serve`) through an installed Claude Code, Codex, or Antigravity (`agy`) harness. The executable and skill are both named `agent-ask`.
 
 ## Source installation
 

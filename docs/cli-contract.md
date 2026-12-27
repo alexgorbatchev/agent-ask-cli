@@ -1,6 +1,6 @@
 ---
 created_on: 2026-10-23 11:12
-last_modified: 2026-12-27 09:31
+last_modified: 2026-12-27 11:03
 status: current
 ---
 
@@ -16,6 +16,7 @@ or domain-specific behavior.
 
 - `agent-ask request run --harness claude|codex|agy [options]` executes one fresh, unsaved request (`antigravity` is accepted as an alias for `agy` and normalized to `agy` in output).
 - `agent-ask session run --harness claude|codex|agy [options]` starts a persisted session or continues an existing one with `--session-id <ID>`.
+- `agent-ask session serve --harness claude|codex|agy [options]` runs a long-lived interactive harness session over NDJSON stdio (`send`, `respond`, `interrupt`, and `close` commands on stdin; sequenced NDJSON records on stdout).
 - `agent-ask skill` prints the operational skill installation reference; `agent-ask skill install <dir>` installs the skill.
 - `--help`, `--version`, and `completion` commands expose CLI metadata.
 
@@ -62,7 +63,7 @@ envelope and never interpreted as command-line arguments or shell commands.
 | `--effort LEVEL` | native selection | Override effort using a supported native value. |
 | `--thinking auto\|on\|off` | `auto` | Leave native behavior unchanged, or explicitly request supported thinking behavior. Unsupported requests fail instead of being ignored. |
 | `--max-budget-usd USD` | absent | Positive per-call USD spending cap. Supported on Claude (`--max-budget-usd`); fails with `unsupported_option` on Codex and Antigravity. |
-| `--session-id ID` (`session run` only) | absent | Resume an existing native session ID. Must be non-empty and must not start with `-`. Omitted starts a new persisted session. |
+| `--session-id ID` (`session run` / `session serve`) | absent | Resume an existing native session ID. Must be non-empty and must not start with `-`. Omitted starts a new persisted session. |
 | `--timeout DURATION` | `5m` | Native execution deadline; must be positive. On timeout, Unix targets interrupt the harness first (`SIGINT`) with a bounded grace period to capture final cost/usage before terminating the owned process tree. |
 | `--working-dir PATH` | caller's current directory | Working directory for harness tools. Wrapper input/config paths still resolve against the caller's directory. |
 | `--harness-executable-file PATH` | selected executable on PATH | Override the harness executable without invoking a shell. |
@@ -176,6 +177,55 @@ Stable error codes: `invalid_request`, `invalid_input`, `invalid_schema`,
 `configuration_failed`, `budget_exhausted`, `model_failed`, `harness_failed`,
 `output_invalid`, `timed_out`, `cancelled`, and `output_failed`.
 Initial exit codes are 0 for success and 1 for a reported failure.
+
+## Interactive sessions (`session serve`)
+
+`agent-ask session serve --harness claude|codex|agy [options]` starts or resumes
+one long-lived interactive harness process (Claude `stream-json`, Codex
+`app-server`, or Antigravity ACP) and bridges NDJSON commands on stdin to
+sequenced NDJSON records on stdout.
+
+Supported flags: `--harness` (required), `--session-id`,
+`--harness-config-mode`, `--harness-config-file`, `--harness-home-dir`,
+`--model`, `--effort`, `--max-budget-usd`, `--working-dir`,
+`--harness-executable-file`, `--output-stream` (effective default), and
+`--output-stream-native`.
+
+Incoming stdin commands (one JSON object per line; blank lines ignored):
+
+- `{"type":"send","command_id":"...","text":"...","model":"...","images":[{"data_url":"data:<media>;base64,<data>"}]}`:
+  submit a prompt or steer an active turn. `command_id`, `model`, and `images`
+  are optional; at least non-empty `text` or one valid image is required.
+- `{"type":"respond","command_id":"...","request_id":<id>,"result":<json>}`:
+  answer a pending approval or dialog request from the harness without waiting
+  for an in-flight `send`.
+- `{"type":"interrupt","command_id":"..."}`: interrupt the active turn.
+- `{"type":"close"}`: close the session cleanly, reap its process group, emit
+  `closed`, and exit 0.
+
+Outgoing stdout records use the same `{sequence, type, data}` NDJSON envelope
+starting at sequence 1:
+
+- `started`: emitted once after handshake completes (`data` is the session
+  snapshot: `harness`, `status`, `active`, `pending_request_ids`, and optional
+  `native_session_id`, `model`, `capabilities`, `error`).
+- `native`: untouched raw harness JSON frame (emitted only with
+  `--output-stream-native`, before derived `event`, `request`, and `state`
+  records).
+- `event`: normalized live session event (`text_delta`, `assistant_message`,
+  `turn_started`, `turn_completed`).
+- `request`: incoming harness approval or dialog request (`request_id`,
+  `method`, and raw `frame`).
+- `state`: updated session snapshot emitted whenever lifecycle status, session
+  ID, model, pending request IDs, or error state changes.
+- `command_result`: acknowledgement for each `send`, `respond`, `interrupt`, or
+  malformed command line (`command_id` when supplied, plus `delivery`, `ok`, or
+  `error`). Malformed command lines do not terminate an active session.
+- `closed`: terminal record emitted on clean `close` or stdin EOF after draining
+  in-flight commands (exit 0).
+- `error`: terminal error record emitted on startup failure, unexpected harness
+  exit (`harness_failed`), or `SIGINT`/`SIGTERM` cancellation (`cancelled`),
+  preserving known `session_id` and `model` metadata (exit 1).
 
 ## Examples
 
