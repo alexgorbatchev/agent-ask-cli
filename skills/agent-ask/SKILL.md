@@ -51,6 +51,7 @@ arguments.
 | `--harness-home-dir` | `path` | `""` | Existing alternate native home with its own authentication |
 | `--model` | `string` | `""` | Native default when omitted |
 | `--effort` | `string` | `""` | Native default when omitted |
+| `--agent` | `string` | `""` | Named agent the harness already defines (Claude and Antigravity; `unsupported_option` on Codex) |
 | `--thinking` | `string` | `auto` | auto, on, off |
 | `--max-budget-usd` | `string` | `""` | Positive per-call USD budget cap (Claude only; `unsupported_option` elsewhere) |
 | `--session-id` | `string` | `""` | `session run` and `session serve`: existing native session ID to resume; omitted starts a new persisted session |
@@ -93,7 +94,8 @@ tools. The wrapper never reads or copies credential files.
   explicit Claude 4/4.5 model. `request run` passes `--no-session-persistence`; `session run` omits
   it and passes `--resume` when `--session-id` is set. `--max-budget-usd` passes `--max-budget-usd`.
 - Antigravity: JSON settings are validated against a bundled schema; `--harness-home-dir` sets
-  `HOME`; clean mode pins `--mode default` and `disableSlashCommands: true`. Effort
+  `HOME`; clean mode pins `agentMode: ""` (file edits need a
+  permission rule) and `disableSlashCommands: true`. Effort
   `low|medium|high|xhigh|max`; thinking `on` defaults effort to `medium`; `off` is rejected.
   `session run --session-id` passes `--resume`. `--max-budget-usd` fails with `unsupported_option`.
 

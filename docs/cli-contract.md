@@ -61,6 +61,7 @@ envelope and never interpreted as command-line arguments or shell commands.
 | `--harness-home-dir PATH` | native default/environment | Select an alternate complete harness home, including its authentication and state. This is not a settings-only override. |
 | `--model NAME` | native selection | Override the model. |
 | `--effort LEVEL` | native selection | Override effort using a supported native value. |
+| `--agent NAME` | native selection | Run as an agent the harness already defines. Passed as `--agent` on Claude and Antigravity; fails with `unsupported_option` on Codex. An empty name or one starting with `-` fails with `invalid_request`. |
 | `--thinking auto\|on\|off` | `auto` | Leave native behavior unchanged, or explicitly request supported thinking behavior. Unsupported requests fail instead of being ignored. |
 | `--max-budget-usd USD` | absent | Positive per-call USD spending cap. Supported on Claude (`--max-budget-usd`); fails with `unsupported_option` on Codex and Antigravity. |
 | `--session-id ID` (`session run` / `session serve`) | absent | Resume an existing native session ID. Must be non-empty and must not start with `-`. Omitted starts a new persisted session. |
@@ -113,7 +114,8 @@ aliases, and later families reject `off`. Antigravity (`agy`) uses
 delivering the prompt as one NDJSON `user` message on stdin so arbitrary
 prompts stay out of process arguments; `session run --session-id <ID>` adds
 `--resume <ID>`. `--harness-home-dir` overrides `HOME` so `agy` resolves
-`.gemini/` inside the alternate home. Clean mode pins `--mode default` and
+`.gemini/` inside the alternate home. Clean mode pins `agentMode: ""` (the
+default mode, where file edits need a permission rule) and
 `disableSlashCommands: true` while retaining native authentication; global
 `~/.gemini/config` hooks/MCP/rules are not stripped because `agy` CLI 1.5.x has
 no flag to suppress them without relocating `HOME`. Explicit Antigravity JSON

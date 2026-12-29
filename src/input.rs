@@ -24,6 +24,7 @@ pub struct CliOptions {
     pub home_dir: Option<PathBuf>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub agent: Option<String>,
     pub thinking: Thinking,
     pub work_dir: Option<PathBuf>,
     pub executable: Option<PathBuf>,
@@ -101,6 +102,7 @@ pub fn build_request(
     request.home_dir = options.home_dir;
     request.model = options.model;
     request.effort = options.effort;
+    request.agent = options.agent;
     request.thinking = options.thinking;
     request.work_dir = options.work_dir;
     request.executable = options.executable;

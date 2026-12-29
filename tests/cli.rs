@@ -454,7 +454,14 @@ fn configuration_preserves_native_ownership_and_precedence() {
             "agy",
             AGY,
             r#"{"disableSlashCommands":false}"#,
-            vec!["--thinking", "on", "--model", "fixture-model"],
+            vec![
+                "--thinking",
+                "on",
+                "--model",
+                "fixture-model",
+                "--agent",
+                "trip-planner",
+            ],
             2,
         ),
     ] {
@@ -477,11 +484,14 @@ fn configuration_preserves_native_ownership_and_precedence() {
         flags.extend(args);
         success(&fixture.run(harness, &flags, &[]));
         let cwd = fixture.dir.path().join("request-dir");
-        assert_eq!(Path::new(fixture.read("cwd").trim()), cwd);
+        assert_eq!(
+            Path::new(fixture.read("cwd").trim()),
+            cwd.canonicalize().unwrap()
+        );
         let home = fixture.dir.path().join("native-home");
         assert_eq!(
             Path::new(fixture.read("homes").lines().nth(expected_home).unwrap()),
-            home
+            home.canonicalize().unwrap()
         );
         let argv = fixture.read("args");
         match harness {
@@ -502,11 +512,12 @@ fn configuration_preserves_native_ownership_and_precedence() {
                 assert!(!argv.contains("--strict-config"));
             }
             "agy" => {
-                assert!(argv.contains("--mode\ndefault"));
+                assert!(!argv.contains("--mode\n"));
+                assert!(argv.contains("--agent\ntrip-planner"));
                 assert!(argv.contains("--effort\nmedium"));
                 assert_eq!(
                     fixture.read("staged-settings"),
-                    r#"{"disableSlashCommands":true}"#
+                    r#"{"agentMode":"","disableSlashCommands":true}"#
                 );
             }
             _ => unreachable!(),
@@ -529,6 +540,8 @@ fn rejects_unsupported_native_configuration() {
             "unsupported_option",
         ),
         ("codex", &["--effort", "max"][..], "unsupported_option"),
+        ("codex", &["--agent", "a"][..], "unsupported_option"),
+        ("agy", &["--agent", ""][..], "invalid_request"),
         (
             "codex",
             &["--thinking", "off", "--effort", "minimal"][..],

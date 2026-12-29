@@ -163,6 +163,10 @@ fn shared_run_command(about: &'static str) -> Command {
             "effort",
             "Native reasoning effort; omitted uses harness default",
         ))
+        .arg(string_flag(
+            "agent",
+            "Named native agent to run as where supported by the harness; omitted uses harness default",
+        ))
         .arg(string_flag("thinking", "Thinking selection: auto, on, or off").default_value("auto"))
         .arg(path_flag(
             "working-dir",
@@ -603,6 +607,7 @@ fn options(matches: &ArgMatches, persistent_session: bool) -> Result<CliOptions,
         home_dir: path("harness-home-dir"),
         model: text("model"),
         effort: text("effort"),
+        agent: matches.get_one::<String>("agent").cloned(),
         thinking,
         work_dir: path("working-dir"),
         executable: path("harness-executable-file"),

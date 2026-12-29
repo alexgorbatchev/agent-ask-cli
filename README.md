@@ -119,6 +119,7 @@ Sample Output (abridged; intermediate events and metadata omitted):
 | `--harness-home-dir` | | native home | Existing configuration, state and authentication directory |
 | `--model` | | native default | Native model name |
 | `--effort` | | native default | Native effort level |
+| `--agent` | | native default | Named native agent to run as (Claude and Antigravity only) |
 | `--thinking` | | auto | auto, on, or supported off |
 | `--max-budget-usd` | | absent | Positive per-call USD spending cap (Claude only) |
 | `--timeout` | | 5m | Positive execution timeout |
