@@ -79,7 +79,9 @@ model/effort/thinking. Clean mode suppresses discovered personal and project cus
 the overlay re-enables them) but keeps native authentication, administrator policy and built-in
 tools. The wrapper never reads or copies credential files.
 
-- Codex: overlays become native `-c` overrides, with paths relative to `--working-dir`. Effort
+- Codex: overlays become native `-c` overrides, with paths relative to `--working-dir`. Clean mode
+  still sends the global `AGENTS.md` of the Codex home, which Codex cannot skip; to leave it out, pass
+  `--harness-home-dir` with a home that holds only the sign-in. Effort
   `none|minimal|low|medium|high|xhigh`; thinking `off` means effort `none`, `on` defaults effort to
   `medium`; contradictory thinking and effort fail. `request run` passes `--ephemeral`; `session
   run` omits it and uses `exec resume` when `--session-id` is set. `--max-budget-usd` fails with

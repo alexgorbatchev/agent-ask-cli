@@ -93,12 +93,14 @@ when `--session-id` is set) and its normal native configuration validation,
 including tolerance for UI-state fields in its home. Native TOML overlays are
 encoded as native `-c` overrides; paths inside those values follow native
 override semantics relative to `--working-dir`. Clean mode ignores user config
-and user/project rules, suppresses instruction and skill discovery, disables
+and user/project rules, suppresses project instruction and skill discovery, disables
 discovered plugins/hooks/memories, and marks the request directory untrusted so
 project config does not load. Clean-mode suppression controls take precedence
 over customization switches in an overlay; explicit model and effort flags take
 precedence over corresponding overlay values. Native administrative requirements
-remain effective.
+remain effective. Codex has no option that skips the global `AGENTS.md` in its home, so
+clean mode still sends that file; to leave it out, pass `--harness-home-dir` with a home
+that holds only the sign-in.
 
 Codex effort values are `none|minimal|low|medium|high|xhigh`. Thinking `off`
 selects effort `none`; thinking `on` selects `medium` if effort is omitted.
